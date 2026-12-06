@@ -38,7 +38,7 @@ public static class LoggerUtils
     public static void InitializeLogger()
     {
         if (LaunchArgs.ErrorReporting)
-            SentrySdk.Init(GetSentryOptions());
+            SentrySdk.Init(ConfigureSentryOptions);
 
         LoggerStartDateTime = DateTime.Now;
         var loggerConfiguration = new LoggerConfiguration()
@@ -54,7 +54,7 @@ public static class LoggerUtils
                 retainedFileCountLimit: 5);
 
         if (LaunchArgs.ErrorReporting)
-            loggerConfiguration = loggerConfiguration.WriteTo.Sentry(ConfigureSentryOptions);
+            loggerConfiguration = loggerConfiguration.WriteTo.Sentry();
 
         if (LaunchArgs.HasGui && !LaunchArgs.Uninstall)
             loggerConfiguration = loggerConfiguration.WriteTo.Sink(new UiLogSink());
@@ -126,10 +126,11 @@ public static class LoggerUtils
         };
     }
 
-    private static void ConfigureSentryOptions(SentrySerilogOptions o)
+    private static void ConfigureSentryOptions(SentryOptions o)
     {
-        SentrySdk.SetTag("noGui", LaunchArgs.HasGui.ToString());
-        SentrySdk.SetTag("globalPath", LaunchArgs.UseGlobalPath.ToString());
+        o.UseSerilog();
+        o.DefaultTags["noGui"] = LaunchArgs.HasGui.ToString();
+        o.DefaultTags["globalPath"] = LaunchArgs.UseGlobalPath.ToString();
         o.Dsn = SentryDsn;
         o.AutoSessionTracking = true;
         o.IsGlobalModeEnabled = true;
@@ -140,13 +141,5 @@ public static class LoggerUtils
 #else
         o.Environment = platform;
 #endif
-        o.EnableLogs = true;
-    }
-
-    public static SentrySerilogOptions GetSentryOptions()
-    {
-        var options = new SentrySerilogOptions();
-        ConfigureSentryOptions(options);
-        return options;
     }
 }
