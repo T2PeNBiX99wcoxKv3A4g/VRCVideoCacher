@@ -3,6 +3,7 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using Jeek.Avalonia.Localization;
 using JetBrains.Annotations;
 using Serilog;
@@ -23,6 +24,7 @@ internal static class BgUtilPotProvider
     private static readonly string RootPath = Path.Join(Program.UtilsPath, "bgutil");
     private static readonly string ServerPath = Path.Join(RootPath, "server");
     private static readonly string MainJsPath = Path.Join(ServerPath, "build", "main.js");
+    private const string IntegrityTokenPrefix = "Generated IntegrityToken: ";
 
     /// <summary>
     /// yt-dlp searches each child of <c>--plugin-dirs</c> for a <c>yt_dlp_plugins</c> namespace.
@@ -365,14 +367,8 @@ internal static class BgUtilPotProvider
             },
             EnableRaisingEvents = true
         };
-        process.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data is not null) Log.Debug("[bgutil] {Line}", e.Data);
-        };
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data is not null) Log.Debug("[bgutil] {Line}", e.Data);
-        };
+        process.OutputDataReceived += (_, e) => OnServerOutput(e.Data);
+        process.ErrorDataReceived += (_, e) => OnServerOutput(e.Data);
 
         process.Start();
         if (ChildProcessTracker.Instance.Track(process) == ChildProcessTracker.TrackResult.Terminating) return;
@@ -380,6 +376,46 @@ internal static class BgUtilPotProvider
         process.BeginErrorReadLine();
         _server = process;
         Log.Information("Started bgutil PO token server on port {Port} (pid {Pid})", Port, process.Id);
+    }
+
+    private static void OnServerOutput(string? line)
+    {
+        if (line is null)
+            return;
+
+        if (line.StartsWith(IntegrityTokenPrefix, StringComparison.Ordinal) &&
+            TryLogIntegrityToken(line[IntegrityTokenPrefix.Length..]))
+            return;
+
+        Log.Debug("[bgutil] {Line}", line);
+    }
+
+    // Integrity tokens from different BotGuard variants are told apart by their length
+    // Log a summary instead of the raw token.
+    private static bool TryLogIntegrityToken(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("integrityToken", out var token) || token.ValueKind != JsonValueKind.String)
+                return false;
+
+            var hasFallback = root.TryGetProperty("websafeFallbackToken", out var fallback) &&
+                              fallback.ValueKind == JsonValueKind.String;
+
+            Log.Information(
+                "[poToken] integrity token of {Length} characters, good for {Ttl} s, refresh at {Refresh} s, {Fallback} fallback",
+                token.GetString()!.Length,
+                root.TryGetProperty("estimatedTtlSecs", out var ttl) ? ttl.ToString() : "?",
+                root.TryGetProperty("mintRefreshThreshold", out var refresh) ? refresh.ToString() : "?",
+                hasFallback ? "with" : "no");
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     [PublicAPI]

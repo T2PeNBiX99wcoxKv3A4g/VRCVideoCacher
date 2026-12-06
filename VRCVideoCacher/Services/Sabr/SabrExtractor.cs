@@ -454,9 +454,12 @@ internal static class SabrExtractor
         var stdout = process.StandardOutput.ReadToEndAsync(ct);
         var stderr = process.StandardError.ReadToEndAsync(ct);
         await process.WaitForExitAsync(ct);
+        var output = await stdout;
+        var error = await stderr;
 
-        return process.ExitCode != 0
-            ? throw new SabrException($"yt-dlp extraction failed: {(await stderr).Trim()}")
-            : JObject.Parse(await stdout);
+        if (process.ExitCode != 0)
+            throw new SabrException($"yt-dlp extraction failed (exit {process.ExitCode}): {error.Trim()} {output.Trim()}");
+
+        return JObject.Parse(output);
     }
 }
