@@ -162,8 +162,8 @@ public class UiLogSink : ILogEventSink
         var popup = new PopupWindow(message)
         {
             Title = $"Error from {source}",
-            Topmost = true,
-            // Do not steal focus from the game for an error the user may not even need to act on.
+            // Do not steal focus from the game for an error the user may not even need to act on;
+            // the taskbar flash is what tells them it is there.
             ShowActivated = false
         };
         _currentPopup = popup;
@@ -179,5 +179,6 @@ public class UiLogSink : ILogEventSink
             _currentPopupCount = 0;
         };
         popup.Show();
+        popup.FlashTaskbar();
     }
 }

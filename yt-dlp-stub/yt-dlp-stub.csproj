@@ -62,6 +62,7 @@
         <Compile Remove="..\VRCVideoCacher\Utils\HostsManager.cs"/>
         <Compile Remove="..\VRCVideoCacher\Utils\OpenUrl.cs"/>
         <Compile Remove="..\VRCVideoCacher\Utils\WinGet.cs"/>
+        <Compile Remove="..\VRCVideoCacher\Utils\WindowAttention.cs"/>
     </ItemGroup>
 
     <ItemGroup>
