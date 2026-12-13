@@ -3,7 +3,7 @@
     <PropertyGroup>
         <OutputType>WinExe</OutputType>
         <TargetFramework>net11.0</TargetFramework>
-        <Version>2026.12.6</Version>
+        <Version>2026.12.13</Version>
         <SentryNoSourceLink>true</SentryNoSourceLink>
         <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
         <Nullable>enable</Nullable>
@@ -25,12 +25,14 @@
 
     <ItemGroup Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win')) Or ('$(RuntimeIdentifier)' == '' And $([System.String]::Copy('$(NETCoreSdkPortableRuntimeIdentifier)').StartsWith('win')))">
         <PackageDownload Include="Microsoft.Windows.SDK.NET.Ref" Version="[10.0.28000.87]" />
+        <!-- NuGetPackageRoot has no trailing separator when it comes from the NUGET_PACKAGES environment
+             variable, so join with one explicitly instead of relying on it. -->
         <Reference Include="Microsoft.Windows.SDK.NET">
-            <HintPath>$(NuGetPackageRoot)microsoft.windows.sdk.net.ref\10.0.28000.87\lib\net9.0\Microsoft.Windows.SDK.NET.dll</HintPath>
+            <HintPath>$(NuGetPackageRoot)\microsoft.windows.sdk.net.ref\10.0.28000.87\lib\net9.0\Microsoft.Windows.SDK.NET.dll</HintPath>
             <Private>true</Private>
         </Reference>
         <Reference Include="WinRT.Runtime">
-            <HintPath>$(NuGetPackageRoot)microsoft.windows.sdk.net.ref\10.0.28000.87\lib\net9.0\WinRT.Runtime.dll</HintPath>
+            <HintPath>$(NuGetPackageRoot)\microsoft.windows.sdk.net.ref\10.0.28000.87\lib\net9.0\WinRT.Runtime.dll</HintPath>
             <Private>true</Private>
         </Reference>
     </ItemGroup>
