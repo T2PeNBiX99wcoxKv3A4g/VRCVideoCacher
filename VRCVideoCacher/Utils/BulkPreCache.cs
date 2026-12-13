@@ -111,9 +111,27 @@ public partial class BulkPreCache
             return;
         }
 
-        var fileStream = new FileStream(fileInfo.FilePath, FileMode.Create, FileAccess.Write);
-        await response.Content.CopyToAsync(fileStream);
-        fileStream.Close();
+        var maxBytes = SafeCopy.ToBytes(ConfigManager.Instance.Config.MaxDownloadSizeInGb);
+        if (maxBytes > 0 && response.Content.Headers.ContentLength is { } contentLength && contentLength > maxBytes)
+        {
+            Log.Warning("Refusing to download {FileName}: {Size} bytes is over the {Limit} GB download limit",
+                fileInfo.FileName, contentLength, ConfigManager.Instance.Config.MaxDownloadSizeInGb);
+            return;
+        }
+
+        bool withinLimit;
+        await using (var fileStream = new FileStream(fileInfo.FilePath, FileMode.Create, FileAccess.Write))
+        await using (var body = await response.Content.ReadAsStreamAsync())
+            withinLimit = await SafeCopy.TryCopyAsync(body, fileStream, maxBytes);
+
+        if (!withinLimit)
+        {
+            Log.Warning("Aborted download of {FileName}: over the {Limit} GB download limit", fileInfo.FileName,
+                ConfigManager.Instance.Config.MaxDownloadSizeInGb);
+            Try.Run(() => File.Delete(fileInfo.FilePath));
+            return;
+        }
+
         if (fileInfo.LastModified > 0)
         {
             await Task.Delay(10);

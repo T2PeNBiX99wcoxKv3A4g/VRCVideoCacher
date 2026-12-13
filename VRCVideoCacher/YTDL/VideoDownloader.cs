@@ -484,6 +484,16 @@ public partial class VideoDownloader
             return false;
         }
 
+        var maxBytes = SafeCopy.ToBytes(ConfigManager.Instance.Config.MaxDownloadSizeInGb);
+        if (maxBytes > 0 && response.Content.Headers.ContentLength is { } contentLength && contentLength > maxBytes)
+        {
+            Log.Warning("Refusing to download {Url}: {Size} bytes is over the {Limit} GB download limit", url,
+                contentLength, ConfigManager.Instance.Config.MaxDownloadSizeInGb);
+            response.TryDispose();
+            return false;
+        }
+
+        bool withinLimit;
         await using (var stream = new ProgressStream(
                          await response.Content.ReadAsStreamAsync(),
                          response.Content.Headers.ContentLength,
@@ -491,8 +501,22 @@ public partial class VideoDownloader
                          TimeSpan.FromSeconds(60)))
         await using (var fileStream =
                      new FileStream(tempDownloadMp4Path, FileMode.Create, FileAccess.Write, FileShare.None))
-            await stream.CopyToAsync(fileStream);
+            withinLimit = await SafeCopy.TryCopyAsync(stream, fileStream, maxBytes);
         response.TryDispose();
+
+        if (!withinLimit)
+        {
+            // The body grew past the ceiling while streaming (Content-Length missing, or decompressed size).
+            Log.Warning("Aborted download of {Url}: over the {Limit} GB download limit", url,
+                ConfigManager.Instance.Config.MaxDownloadSizeInGb);
+            Try.Run(() =>
+            {
+                if (File.Exists(tempDownloadMp4Path))
+                    File.Delete(tempDownloadMp4Path);
+            }).OnFailure(ex => Log.Error(ex, "Failed to delete temp file: {Ex}", ex.ToString()));
+            return false;
+        }
+
         await Task.Delay(10);
 
         var fileName = $"{videoInfo.VideoId}.{videoInfo.DownloadFormat.ToString().ToLower()}";

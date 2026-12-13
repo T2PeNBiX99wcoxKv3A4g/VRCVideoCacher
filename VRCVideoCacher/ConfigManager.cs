@@ -231,6 +231,12 @@ public class ConfigModel
     // Caching
     public string CachedAssetPath = "";
     public float CacheMaxSizeInGb = 10f;
+
+    // Hard ceiling for a single download from a plain HTTP source (PyPyDance, the pre-cache list). The
+    // cache size limit above only runs after a file is finished, so without this an endless or bombed
+    // response fills the disk first. 0 disables the limit.
+    public float MaxDownloadSizeInGb = 4f;
+
     public bool CacheYouTube;
     public int CacheYouTubeMaxLength = 120;
     public bool CachePyPyDance;
