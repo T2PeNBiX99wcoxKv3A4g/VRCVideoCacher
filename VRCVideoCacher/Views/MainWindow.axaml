@@ -4,6 +4,7 @@
         xmlns:views="using:VRCVideoCacher.Views"
         xmlns:mi="using:Material.Icons.Avalonia"
         xmlns:l="using:Jeek.Avalonia.Localization"
+        xmlns:conv="using:VRCVideoCacher.Converters"
         xmlns:viewModels="clr-namespace:VRCVideoCacher.ViewModels"
         x:Class="VRCVideoCacher.Views.MainWindow"
         x:DataType="viewModels:MainWindowViewModel"
@@ -70,7 +71,7 @@
 
                             <Button Command="{Binding NavigateToDashboardCommand}"
                                     Classes="nav-button"
-                                    Classes.active="{Binding IsDashboardActive}">
+                                    Classes.selected="{Binding CurrentView, Converter={x:Static conv:IsOfTypeConverter.Instance}, ConverterParameter={x:Type vm:DashboardViewModel}}">
                                 <Grid ColumnDefinitions="26, *">
                                     <mi:MaterialIcon Grid.Column="0" Kind="ViewDashboardOutline" Width="19" Height="19"
                                                      VerticalAlignment="Center" HorizontalAlignment="Center" />
@@ -88,7 +89,7 @@
 
                             <Button Command="{Binding NavigateToCacheBrowserCommand}"
                                     Classes="nav-button"
-                                    Classes.active="{Binding IsCacheBrowserActive}">
+                                    Classes.selected="{Binding CurrentView, Converter={x:Static conv:IsOfTypeConverter.Instance}, ConverterParameter={x:Type vm:CacheBrowserViewModel}}">
                                 <Grid ColumnDefinitions="26, *">
                                     <mi:MaterialIcon Grid.Column="0" Kind="FolderPlayOutline" Width="19" Height="19"
                                                      VerticalAlignment="Center" HorizontalAlignment="Center" />
@@ -99,7 +100,7 @@
 
                             <Button Command="{Binding NavigateToHistoryCommand}"
                                     Classes="nav-button"
-                                    Classes.active="{Binding IsHistoryActive}">
+                                    Classes.selected="{Binding CurrentView, Converter={x:Static conv:IsOfTypeConverter.Instance}, ConverterParameter={x:Type vm:HistoryViewModel}}">
                                 <Grid ColumnDefinitions="26, *">
                                     <mi:MaterialIcon Grid.Column="0" Kind="History" Width="19" Height="19"
                                                      VerticalAlignment="Center" HorizontalAlignment="Center" />
@@ -110,7 +111,7 @@
 
                             <Button Command="{Binding NavigateToDownloadQueueCommand}"
                                     Classes="nav-button"
-                                    Classes.active="{Binding IsDownloadQueueActive}">
+                                    Classes.selected="{Binding CurrentView, Converter={x:Static conv:IsOfTypeConverter.Instance}, ConverterParameter={x:Type vm:DownloadQueueViewModel}}">
                                 <Grid ColumnDefinitions="26, *">
                                     <mi:MaterialIcon Grid.Column="0" Kind="DownloadOutline" Width="19" Height="19"
                                                      VerticalAlignment="Center" HorizontalAlignment="Center" />
@@ -128,7 +129,7 @@
 
                             <Button Command="{Binding NavigateToSettingsCommand}"
                                     Classes="nav-button"
-                                    Classes.active="{Binding IsSettingsActive}">
+                                    Classes.selected="{Binding CurrentView, Converter={x:Static conv:IsOfTypeConverter.Instance}, ConverterParameter={x:Type vm:SettingsViewModel}}">
                                 <Grid ColumnDefinitions="26, *">
                                     <mi:MaterialIcon Grid.Column="0" Kind="CogOutline" Width="19" Height="19"
                                                      VerticalAlignment="Center" HorizontalAlignment="Center" />
@@ -139,7 +140,7 @@
 
                             <Button Command="{Binding NavigateToLogViewerCommand}"
                                     Classes="nav-button"
-                                    Classes.active="{Binding IsLogViewerActive}">
+                                    Classes.selected="{Binding CurrentView, Converter={x:Static conv:IsOfTypeConverter.Instance}, ConverterParameter={x:Type vm:LogViewerViewModel}}">
                                 <Grid ColumnDefinitions="26, *">
                                     <mi:MaterialIcon Grid.Column="0" Kind="ConsoleLine" Width="19" Height="19"
                                                      VerticalAlignment="Center" HorizontalAlignment="Center" />
@@ -150,7 +151,7 @@
 
                             <Button Command="{Binding NavigateToAboutCommand}"
                                     Classes="nav-button"
-                                    Classes.active="{Binding IsAboutActive}">
+                                    Classes.selected="{Binding CurrentView, Converter={x:Static conv:IsOfTypeConverter.Instance}, ConverterParameter={x:Type vm:AboutViewModel}}">
                                 <Grid ColumnDefinitions="26, *">
                                     <mi:MaterialIcon Grid.Column="0" Kind="InformationOutline" Width="19" Height="19"
                                                      VerticalAlignment="Center" HorizontalAlignment="Center" />

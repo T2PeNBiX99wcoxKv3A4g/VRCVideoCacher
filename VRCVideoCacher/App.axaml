@@ -432,14 +432,14 @@
             <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
             <Setter Property="BorderBrush" Value="{StaticResource NavButtonHoverBorderBrush}" />
         </Style>
-        <Style Selector="Button.nav-button.active">
+        <Style Selector="Button.nav-button.selected">
             <Setter Property="Background" Value="{StaticResource ActiveNavPillBrush}" />
             <Setter Property="Foreground" Value="{StaticResource TextWhiteBrush}" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="BorderBrush" Value="{DynamicResource SystemControlHighlightAccentBrush}" />
             <Setter Property="RenderTransform" Value="none" />
         </Style>
-        <Style Selector="Button.nav-button.active /template/ ContentPresenter#PART_ContentPresenter">
+        <Style Selector="Button.nav-button.selected /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="{StaticResource ActiveNavPillBrush}" />
             <Setter Property="Foreground" Value="{StaticResource TextWhiteBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource SystemControlHighlightAccentBrush}" />
