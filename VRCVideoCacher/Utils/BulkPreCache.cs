@@ -18,8 +18,9 @@ public partial class BulkPreCache
         public double LastModified { get; set; } = lastModified;
         public long Size { get; set; } = size;
 
-        public DateTime LastModifiedDate => new DateTime(1970, 1, 1, 0, 0, 0, 0, DateTimeKind.Utc)
-            .AddSeconds(LastModified);
+        public DateTime LastModifiedDate => DateTime.UnixEpoch.AddSeconds(
+            // A hostile or broken list must not be able to throw out of DateTime.
+            double.IsFinite(LastModified) ? Math.Clamp(LastModified, 0, 4102444800) : 0);
 
         public string FilePath => Path.Join(CacheManager.Instance.CachePath, FileName);
     }
@@ -27,25 +28,33 @@ public partial class BulkPreCache
     [PublicAPI]
     public async Task DownloadFileList()
     {
-        foreach (var url in ConfigManager.Instance.Config.PreCacheUrls)
+        try
         {
-            using var response = await HttpUtil.DownloadClient.GetAsync(url);
-            if (!response.IsSuccessStatusCode)
+            foreach (var url in ConfigManager.Instance.Config.PreCacheUrls)
             {
-                Log.Information("Failed to download {Url}: {ResponseStatusCode}", url, response.StatusCode);
-                return;
-            }
+                using var response = await HttpUtil.DownloadClient.GetAsync(url);
+                if (!response.IsSuccessStatusCode)
+                {
+                    Log.Information("Failed to download {Url}: {ResponseStatusCode}", url, response.StatusCode);
+                    return;
+                }
 
-            var content = await response.Content.ReadAsStringAsync();
-            var files = JsonConvert.DeserializeObject<List<DownloadInfo>>(content);
-            if (files == null || files.Count == 0)
-            {
-                Log.Information("No files to download for {Url}", url);
-                return;
-            }
+                var content = await response.Content.ReadAsStringAsync();
+                var files = JsonConvert.DeserializeObject<List<DownloadInfo>>(content);
+                if (files == null || files.Count == 0)
+                {
+                    Log.Information("No files to download for {Url}", url);
+                    return;
+                }
 
-            await DownloadVideos(files);
-            Log.Information("All {Count} files for {Url} are up to date.", files.Count, url);
+                await DownloadVideos(files);
+                Log.Information("All {Count} files for {Url} are up to date.", files.Count, url);
+            }
+        }
+        catch (Exception ex)
+        {
+            // This runs on the startup path and the list is remote: a bad body must not stop the app.
+            Log.Error(ex, "Failed to process the pre-cache file list");
         }
     }
 
@@ -55,8 +64,13 @@ public partial class BulkPreCache
         for (var index = 0; index < files.Count; index++)
         {
             var file = files[index];
-            if (string.IsNullOrEmpty(file.FileName))
+            if (string.IsNullOrEmpty(file.FileName) || !IsSafeFileName(file.FileName))
+            {
+                // SECURITY: the list is remote JSON — never let a name escape the cache folder.
+                if (!string.IsNullOrEmpty(file.FileName))
+                    Log.Warning("Skipping pre-cache entry with an unsafe file name: {FileName}", file.FileName);
                 continue;
+            }
 
             try
             {
@@ -107,5 +121,21 @@ public partial class BulkPreCache
             File.SetCreationTimeUtc(fileInfo.FilePath, fileInfo.LastModifiedDate);
             File.SetLastAccessTimeUtc(fileInfo.FilePath, fileInfo.LastModifiedDate);
         }
+    }
+
+    /// <summary>
+    /// True when <paramref name="fileName"/> is a bare file name that resolves inside the cache folder.
+    /// </summary>
+    private static bool IsSafeFileName(string fileName)
+    {
+        if (Path.GetFileName(fileName) != fileName)
+            return false;
+
+        var root = Path.GetFullPath(CacheManager.Instance.CachePath);
+        var relative = Path.GetRelativePath(root, Path.GetFullPath(Path.Join(root, fileName)));
+        return !Path.IsPathRooted(relative)
+               && relative != "."
+               && relative != ".."
+               && !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
     }
 }

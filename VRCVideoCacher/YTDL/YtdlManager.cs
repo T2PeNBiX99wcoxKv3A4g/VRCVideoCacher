@@ -478,6 +478,16 @@ public partial class YtdlManager
                 if (path == null)
                     continue;
 
+                // SECURITY: never trust an archive entry name. A rooted name, a ".." segment or a drive
+                // prefix would otherwise be written outside the utils folder — and an entry named like one
+                // of our tools would replace the binary we execute next.
+                if (!IsInsideUtilsPath(path))
+                {
+                    Log.Warning("Skipping archive entry that resolves outside the utils folder: {Name}",
+                        reader.Entry.Key);
+                    continue;
+                }
+
                 Log.Debug("Extracting file {Name} ({Size} bytes)", reader.Entry.Key, reader.Entry.Size);
                 await using var outputStream =
                     new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
@@ -493,6 +503,16 @@ public partial class YtdlManager
         {
             await reader.TryDisposeAsync();
         }
+    }
+
+    /// <summary>True when <paramref name="path"/> stays inside the utils folder after normalisation.</summary>
+    private static bool IsInsideUtilsPath(string path)
+    {
+        var root = Path.GetFullPath(Program.UtilsPath);
+        var relative = Path.GetRelativePath(root, Path.GetFullPath(path));
+        return !Path.IsPathRooted(relative)
+               && relative != ".."
+               && !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
     }
 
     private async Task DownloadYtdl(GitHubRelease json)

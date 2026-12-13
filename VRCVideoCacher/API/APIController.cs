@@ -344,7 +344,9 @@ public class ApiController : WebApiController
                 }
 
                 HttpContext.Response.StatusCode = 500;
-                await HttpContext.SendStringAsync(response, "text/plain", Encoding.UTF8);
+                // Never echo yt-dlp's stderr to the player: it carries local paths, the cookie-jar path and
+                // the Windows user name. The details are already in the log above.
+                await HttpContext.SendStringAsync("Video unavailable.", "text/plain", Encoding.UTF8);
                 return;
             }
 

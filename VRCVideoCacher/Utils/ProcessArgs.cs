@@ -67,6 +67,13 @@ public static partial class ProcessArgs
     /// <summary>True if <paramref name="id"/> is a plain video id (letters, digits, '_' and '-').</summary>
     public static bool IsSafeId(string? id) => !string.IsNullOrEmpty(id) && SafeIdRegex().IsMatch(id);
 
+    /// <summary>
+    /// True if <paramref name="value"/> is a short plain token (letters, digits, '_' and '-'), i.e. safe to
+    /// embed inside an already-quoted argument without escaping. Used for values such as a language tag.
+    /// </summary>
+    public static bool IsSafeToken(string? value, int maxLength = 32) =>
+        value is { Length: > 0 } && value.Length <= maxLength && SafeIdRegex().IsMatch(value);
+
     [GeneratedRegex("^[A-Za-z0-9_-]+$")]
     private static partial Regex SafeIdRegex();
 }

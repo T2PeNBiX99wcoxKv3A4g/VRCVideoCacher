@@ -150,7 +150,8 @@ public partial class VideoId
 
         var url = videoInfo.VideoUrl;
         var args = new List<string>();
-        if (!string.IsNullOrEmpty(ConfigManager.Instance.Config.YtdlpDubLanguage))
+        // Only accept a plain language tag: it is embedded inside a quoted -f argument.
+        if (ProcessArgs.IsSafeToken(ConfigManager.Instance.Config.YtdlpDubLanguage))
             args.Add($"-f \"[language={ConfigManager.Instance.Config.YtdlpDubLanguage}]\"");
         args.Add("--flat-playlist");
         args.Add("-i");

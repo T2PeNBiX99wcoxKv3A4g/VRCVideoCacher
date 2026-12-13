@@ -35,7 +35,25 @@ internal static class BgUtilPotProvider
 
     // Port conflicts change only the runtime URL, not the configured preference.
 
-    [PublicAPI] public static string BaseUrl { get; private set; } = ConfigManager.Instance.Config.SabrPotBaseUrl.TrimEnd('/');
+    private const string DefaultBaseUrl = "http://localhost:4416";
+
+    [PublicAPI] public static string BaseUrl { get; private set; } = ResolveBaseUrl();
+
+    /// <summary>
+    /// Validates the configured provider URL once. It is spliced into a quoted yt-dlp argument
+    /// (<c>--extractor-args "...base_url={BaseUrl}"</c>) and used as an HTTP target, so it has to be an
+    /// absolute http(s) URI; anything else falls back to the local provider instead of poisoning the command.
+    /// </summary>
+    private static string ResolveBaseUrl()
+    {
+        var configured = ConfigManager.Instance.Config.SabrPotBaseUrl;
+        if (Uri.TryCreate(configured?.Trim(), UriKind.Absolute, out var uri) &&
+            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            return uri.AbsoluteUri.TrimEnd('/');
+
+        Log.Warning("Ignoring unusable SabrPotBaseUrl {Url}; using {Default}", configured, DefaultBaseUrl);
+        return DefaultBaseUrl;
+    }
 
     /// <summary>
     /// Non-blocking readiness snapshot; use <see cref="WaitReadyAsync"/> to wait for startup.

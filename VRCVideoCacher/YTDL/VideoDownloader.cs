@@ -290,13 +290,16 @@ public partial class VideoDownloader
         };
 
         var maxHeight = ConfigManager.Instance.Config.YouTubeMaxResolution;
+        // The tag is spliced inside a quoted -f argument, so only accept a plain language tag; anything
+        // else falls back to the no-dub formats below.
+        var dubLanguage = ConfigManager.Instance.Config.YtdlpDubLanguage;
 
         if (videoInfo.DownloadFormat == DownloadFormat.MKV)
         {
             // process.StartInfo.Arguments = $"-q -o \"{TempDownloadMp4Path}\" -f \"bv*[height<={maxHeight}][vcodec~='^(avc|h264)']+ba[ext=m4a]/bv*[height<={maxHeight}][vcodec!=av01][vcodec!=vp9.2][protocol^=http]\" --remux-video mp4 {additionalArgs} -- \"{videoId}\"";
-            var audioArg = string.IsNullOrEmpty(ConfigManager.Instance.Config.YtdlpDubLanguage)
-                ? "+ba[acodec~='^(mp4a|opus)']"
-                : $"+(ba[language={ConfigManager.Instance.Config.YtdlpDubLanguage}]/ba)[acodec~='^(mp4a|opus)']";
+            var audioArg = ProcessArgs.IsSafeToken(dubLanguage)
+                ? $"+(ba[language={dubLanguage}]/ba)[acodec~='^(mp4a|opus)']"
+                : "+ba[acodec~='^(mp4a|opus)']";
 
             var formatString = "";
 
@@ -319,9 +322,9 @@ public partial class VideoDownloader
         else
         {
             // Potato mode.
-            var audioArgPotato = string.IsNullOrEmpty(ConfigManager.Instance.Config.YtdlpDubLanguage)
-                ? "+ba[ext=m4a]"
-                : $"+(ba[ext=m4a][language={ConfigManager.Instance.Config.YtdlpDubLanguage}]/ba[ext=m4a])";
+            var audioArgPotato = ProcessArgs.IsSafeToken(dubLanguage)
+                ? $"+(ba[ext=m4a][language={dubLanguage}]/ba[ext=m4a])"
+                : "+ba[ext=m4a]";
             args.Add($"-o \"{tempDownloadMp4Path}\"");
             var potatoMaxHeight = Math.Clamp(maxHeight, 360, 1080);
             args.Add(
