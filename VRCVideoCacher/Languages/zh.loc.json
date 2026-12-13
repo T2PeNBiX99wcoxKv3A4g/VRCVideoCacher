@@ -94,6 +94,7 @@
   "CacheSettings": "缓存设置",
   "CachePathLabel": "缓存路径（留空则使用默认路径）",
   "MaxCacheSizeLabel": "最大缓存大小（GB）（0 = 无限制）",
+  "MaxDownloadSizeLabel": "单次下载大小上限（GB）（0 = 无限制）",
   "CacheYouTubeVideos": "缓存 YouTube 视频",
   "MaxYouTubeResolution": "YouTube 最高分辨率",
   "MaxVideoLength": "最大视频时长（分钟）",

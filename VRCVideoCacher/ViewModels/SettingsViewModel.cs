@@ -93,6 +93,8 @@ public partial class SettingsViewModel : ViewModelBase
 
     [ObservableProperty] public partial float CacheMaxSizeInGb { get; set; }
 
+    [ObservableProperty] public partial float MaxDownloadSizeInGb { get; set; }
+
     [ObservableProperty] public partial bool CachePyPyDance { get; set; }
 
     [ObservableProperty] public partial bool CacheVRDancing { get; set; }

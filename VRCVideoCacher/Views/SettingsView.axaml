@@ -311,6 +311,13 @@
                                            Maximum="10000" Increment="1" FormatString="0.#" />
                         </Grid>
 
+                        <Grid ColumnDefinitions="400, *" VerticalAlignment="Center">
+                            <TextBlock Grid.Column="0" Text="{l:Localize MaxDownloadSizeLabel}" VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextSecondaryBrush}" />
+                            <NumericUpDown Grid.Column="1" Value="{Binding MaxDownloadSizeInGb}" Minimum="0"
+                                           Maximum="1000" Increment="0.5" FormatString="0.#" />
+                        </Grid>
+
                         <CheckBox IsChecked="{Binding CacheYouTube}" Content="{l:Localize CacheYouTubeVideos}" />
 
                         <StackPanel Spacing="12" Margin="24,0,0,0" IsVisible="{Binding CacheYouTube}">

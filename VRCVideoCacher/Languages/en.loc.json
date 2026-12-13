@@ -94,6 +94,7 @@
   "CacheSettings": "Cache Settings",
   "CachePathLabel": "Cache Path (leave empty for default)",
   "MaxCacheSizeLabel": "Max Cache Size in GB (0 = unlimited)",
+  "MaxDownloadSizeLabel": "Max Single Download Size in GB (0 = unlimited)",
   "CacheYouTubeVideos": "Cache YouTube Videos",
   "MaxYouTubeResolution": "Max YouTube Resolution",
   "MaxVideoLength": "Max Video Length (minutes)",
