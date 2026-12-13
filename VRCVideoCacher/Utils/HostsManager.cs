@@ -18,7 +18,9 @@ public partial class HostsManager
     [PublicAPI]
     public void TryRun()
     {
-        if (Environment.CommandLine.Contains("--addhost"))
+        // Compare whole argv tokens (see LaunchArgs): substring-matching the raw command line let a path or
+        // an unrelated argument that merely contains "--addhost" rewrite the hosts file.
+        if (LaunchArgs.AddHost)
             Try.Run(() =>
             {
                 Add();
@@ -30,7 +32,7 @@ public partial class HostsManager
                 Environment.Exit(1);
             });
 
-        if (Environment.CommandLine.Contains("--removehost"))
+        if (LaunchArgs.RemoveHost)
             Try.Run(() =>
             {
                 Remove();

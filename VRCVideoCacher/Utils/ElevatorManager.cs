@@ -34,6 +34,12 @@ public partial class ElevatorManager
             select p).FirstOrDefault();
     }
 
+    /// <summary>
+    /// Wraps a path in quotes for a command line that is built as one string (the elevated helper has to
+    /// receive the app path as a single argument even when the install path contains spaces).
+    /// </summary>
+    private static string Quote(string value) => $"\"{value.Replace("\"", "\\\"")}\"";
+
     private Process? MakeLinuxElevatedProcess(string flag)
     {
         var launchClient = _inPressureVessel ? FindLaunchClient() : null;
@@ -45,7 +51,7 @@ public partial class ElevatorManager
             ? new()
             {
                 FileName = launchClient,
-                Arguments = $"--alongside-steam -- {exe} {args}",
+                Arguments = $"--alongside-steam -- {Quote(exe)} {args}",
                 UseShellExecute = false
             }
             : new ProcessStartInfo
@@ -62,7 +68,7 @@ public partial class ElevatorManager
             Log.Debug("Using pkexec");
             return new()
             {
-                StartInfo = MakeStartInfo(pkexec, $"{appPath} {flag}")
+                StartInfo = MakeStartInfo(pkexec, $"{Quote(appPath)} {flag}")
             };
         }
 
@@ -79,7 +85,7 @@ public partial class ElevatorManager
             var check = _inPressureVessel ? $"/run/host{askpass}" : askpass;
             if (!File.Exists(check)) continue;
             Log.Debug("Using sudo -A with askpass: {Askpass}", askpass);
-            var psi = MakeStartInfo("/usr/bin/sudo", $"-A {appPath} {flag}");
+            var psi = MakeStartInfo("/usr/bin/sudo", $"-A {Quote(appPath)} {flag}");
             psi.Environment["SUDO_ASKPASS"] = askpass;
             return new()
             {
@@ -96,8 +102,8 @@ public partial class ElevatorManager
             if (termPath == null) continue;
             Log.Debug("Using terminal {Term} with sudo", termPath);
             var termArgs = termPath.Contains("gnome-terminal")
-                ? $"-- /usr/bin/sudo {appPath} {flag}"
-                : $"-e /usr/bin/sudo {appPath} {flag}";
+                ? $"-- /usr/bin/sudo {Quote(appPath)} {flag}"
+                : $"-e /usr/bin/sudo {Quote(appPath)} {flag}";
             return new()
             {
                 StartInfo = MakeStartInfo(termPath, termArgs)

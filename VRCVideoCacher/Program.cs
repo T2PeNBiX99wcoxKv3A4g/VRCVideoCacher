@@ -181,13 +181,13 @@ internal sealed class Program
         await Updater.Instance.CheckForUpdates();
 #endif
         Updater.Instance.Cleanup();
-        if (Environment.CommandLine.Contains("--Reset"))
+        if (LaunchArgs.Reset)
         {
             FileTools.Instance.RestoreAllYtdl();
             Environment.Exit(0);
         }
 
-        if (Environment.CommandLine.Contains("--Hash"))
+        if (LaunchArgs.Hash)
         {
             Console.WriteLine(GetYtdlpHash(false));
             if (OperatingSystem.IsLinux())

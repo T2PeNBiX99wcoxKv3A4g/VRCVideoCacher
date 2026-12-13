@@ -23,10 +23,14 @@ public sealed class TempDir : IDisposable
     private void Dispose(bool disposing)
     {
         if (_disposed) return;
-        // Assume the temporary subdirectory still exists but is empty.
-        Try.Run(() => _di.Delete(false));
-        // If we couldn't delete it (e.g. because it wasn't empty), then leave it around for debugging. The OS will
-        // eventually clean this up for us.
+        // Delete the tree: a partial download or a leftover segment leaves files behind, and nothing else
+        // cleans the temp folder up reliably. Anything still open refuses to delete and stays behind for
+        // debugging, which is what Try.Run swallows.
+        Try.Run(() =>
+        {
+            if (_di.Exists)
+                _di.Delete(true);
+        });
         _disposed = true;
     }
 }

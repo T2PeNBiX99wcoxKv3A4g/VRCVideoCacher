@@ -13,6 +13,10 @@ public static class LaunchArgs
     private const string CloseWithSteamVrArg = "--close-with-steamvr";
     private const string ConfigNameArg = "--config-name";
     private const string UninstallArg = "--uninstall";
+    private const string AddHostArg = "--addhost";
+    private const string RemoveHostArg = "--removehost";
+    private const string ResetArg = "--reset";
+    private const string HashArg = "--hash";
 
     public static bool IsBypassArgumentPresent;
     public static bool HasGui = true;
@@ -25,6 +29,10 @@ public static class LaunchArgs
     public static bool CloseWithSteamVr;
     public static string? ConfigName;
     public static bool Uninstall;
+    public static bool AddHost;
+    public static bool RemoveHost;
+    public static bool Reset;
+    public static bool Hash;
 
     public static void SetupArguments(params string[] args)
     {
@@ -71,6 +79,18 @@ public static class LaunchArgs
 
             if (arg.Equals(UninstallArg, StringComparison.OrdinalIgnoreCase))
                 Uninstall = true;
+
+            if (arg.Equals(AddHostArg, StringComparison.OrdinalIgnoreCase))
+                AddHost = true;
+
+            if (arg.Equals(RemoveHostArg, StringComparison.OrdinalIgnoreCase))
+                RemoveHost = true;
+
+            if (arg.Equals(ResetArg, StringComparison.OrdinalIgnoreCase))
+                Reset = true;
+
+            if (arg.Equals(HashArg, StringComparison.OrdinalIgnoreCase))
+                Hash = true;
         }
     }
 
