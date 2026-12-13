@@ -94,6 +94,7 @@
   "CacheSettings": "Hurtigbufferinnstillinger",
   "CachePathLabel": "Hurtigbufferbane (la stå tom for standard)",
   "MaxCacheSizeLabel": "Maks hurtigbufferstørrelse i GB (0 = ubegrenset)",
+  "MaxDownloadSizeLabel": "Maks nedlastingsstørrelse i GB (0 = ubegrenset)",
   "CacheYouTubeVideos": "Hurtigbufre YouTube-videoer",
   "MaxYouTubeResolution": "Maks YouTube-oppløsning",
   "MaxVideoLength": "Maks videolengde (minutter)",

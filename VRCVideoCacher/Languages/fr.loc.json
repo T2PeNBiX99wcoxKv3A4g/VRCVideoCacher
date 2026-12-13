@@ -94,6 +94,7 @@
   "CacheSettings": "Paramètres du cache",
   "CachePathLabel": "Chemin du cache (laisser vide pour utiliser le chemin par défaut)",
   "MaxCacheSizeLabel": "Taille maximale du cache en Go (0 = illimitée)",
+  "MaxDownloadSizeLabel": "Taille maximale d'un téléchargement en Go (0 = illimitée)",
   "CacheYouTubeVideos": "Mettre en cache les vidéos YouTube",
   "MaxYouTubeResolution": "Résolution maximale des vidéos YouTube",
   "MaxVideoLength": "Durée maximale des vidéos (minutes)",

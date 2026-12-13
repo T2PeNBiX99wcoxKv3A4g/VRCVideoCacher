@@ -94,6 +94,7 @@
   "CacheSettings": "Preferências de cachê",
   "CachePathLabel": "Diretório do cachê (deixe em branco para padrão)",
   "MaxCacheSizeLabel": "Tamanho máximo de cachê em GB (0 = ilimitado)",
+  "MaxDownloadSizeLabel": "Tamanho máximo de download em GB (0 = ilimitado)",
   "CacheYouTubeVideos": "Salvar vídeos do YouTube em cachê",
   "MaxYouTubeResolution": "Resolução máxima do YouTube",
   "MaxVideoLength": "Duração máxima do vídeo (minutos)",

@@ -94,6 +94,7 @@
   "CacheSettings": "キャッシュの設定",
   "CachePathLabel": "キャッシュのパス (空白で既定を使用)",
   "MaxCacheSizeLabel": "キャッシュの最大サイズ (GB 単位、0 = 無制限)",
+  "MaxDownloadSizeLabel": "ダウンロードの最大サイズ (GB 単位、0 = 無制限)",
   "CacheYouTubeVideos": "YouTube の動画をキャッシュする",
   "MaxYouTubeResolution": "YouTube の最大解像度",
   "MaxVideoLength": "最大の動画の長さ (分単位)",

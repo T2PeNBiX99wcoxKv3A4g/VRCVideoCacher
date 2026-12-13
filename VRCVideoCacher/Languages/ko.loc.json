@@ -94,6 +94,7 @@
   "CacheSettings": "캐시 설정",
   "CachePathLabel": "캐시 경로 (비워두면 기본값 사용)",
   "MaxCacheSizeLabel": "최대 캐시 크기 (단위: GB, 0 = 무제한)",
+  "MaxDownloadSizeLabel": "최대 다운로드 크기 (단위: GB, 0 = 무제한)",
   "CacheYouTubeVideos": "YouTube 동영상 캐시",
   "MaxYouTubeResolution": "YouTube 최대 해상도",
   "MaxVideoLength": "최대 영상 길이 (분)",

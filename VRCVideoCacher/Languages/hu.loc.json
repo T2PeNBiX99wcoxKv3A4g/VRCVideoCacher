@@ -94,6 +94,7 @@
   "CacheSettings": "Gyorsítótár Beállítások",
   "CachePathLabel": "Gyorsítótár Útvonal (hagyd üresen az alapértelmezett értékhez)",
   "MaxCacheSizeLabel": "Maximális Gyorsítótár Méret GB-ban (0 = korlátlan)",
+  "MaxDownloadSizeLabel": "Egy letöltés maximális mérete GB-ban (0 = korlátlan)",
   "CacheYouTubeVideos": "YouTube Videók Gyorsítótárazása",
   "MaxYouTubeResolution": "Maximális YouTube Felbontás",
   "MaxVideoLength": "Maximális Videó Hossza (perc)",

@@ -94,6 +94,7 @@
   "CacheSettings": "Настройки кэша",
   "CachePathLabel": "Путь к кэшу (Оставьте пустым для значения по умолчанию)",
   "MaxCacheSizeLabel": "Максимальный размер Кэша в Гб (0 = неограниченно)",
+  "MaxDownloadSizeLabel": "Максимальный размер Загрузки в Гб (0 = неограниченно)",
   "CacheYouTubeVideos": "Кэширования видео YouTube",
   "MaxYouTubeResolution": "Максимальное разрешение YouTube",
   "MaxVideoLength": "Максимальная длина видео (В минутах)",
