@@ -524,6 +524,14 @@ public partial class VideoDownloader
         var tempDownloadMp4Path = Path.Join(tempDir.FullName, TempDownloadMp4Name);
 
         var url = videoInfo.VideoUrl;
+        // SECURITY: never interpolate the URL raw — a '"' in it would close the quoting and append
+        // yt-dlp options of its own (e.g. --exec, i.e. code execution). See ProcessArgs.
+        if (!ProcessArgs.TryUrlArg(url, out var urlArg))
+        {
+            Log.Error("Refusing to download Generic Video with unsafe URL: {Url}", url);
+            return false;
+        }
+
         using var process = new Process();
         process.StartInfo = new()
         {
@@ -534,7 +542,7 @@ public partial class VideoDownloader
             CreateNoWindow = true,
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
-            Arguments = $"-q -o \"{tempDownloadMp4Path}\" --remux-video mp4 \"{url}\""
+            Arguments = $"-q -o \"{tempDownloadMp4Path}\" --remux-video mp4 {urlArg}"
         };
 
         Log.Information("Downloading Generic Video: {Args}", process.StartInfo.Arguments);
@@ -588,6 +596,13 @@ public partial class VideoDownloader
         var tempDownloadPath = Path.Join(tempDir.FullName, TempDownloadMp4Name);
 
         var url = videoInfo.VideoUrl;
+        // SECURITY: never interpolate the URL raw — see ProcessArgs.
+        if (!ProcessArgs.TryUrlArg(url, out var urlArg))
+        {
+            Log.Error("Refusing to download NicoNico video with unsafe URL: {Url}", url);
+            return false;
+        }
+
         using var process = new Process();
         process.StartInfo = new()
         {
@@ -599,7 +614,7 @@ public partial class VideoDownloader
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
             // NicoVideo playback only supports MP4.
-            Arguments = $"-q -o \"{tempDownloadPath}\" --remux-video mp4 \"{url}\""
+            Arguments = $"-q -o \"{tempDownloadPath}\" --remux-video mp4 {urlArg}"
         };
 
         Log.Information("Downloading NicoNico Video: {Args}", process.StartInfo.Arguments);

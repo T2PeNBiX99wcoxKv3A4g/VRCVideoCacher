@@ -173,6 +173,15 @@ public static partial class NicoRestreamService
                 var tempDir = new TempDir();
                 var tempDownloadPath = Path.Join(tempDir.FullName, $"{key}.mp4");
 
+                // SECURITY: never interpolate the URL raw — see ProcessArgs.
+                if (!ProcessArgs.TryUrlArg(videoInfo.VideoUrl, out var urlArg))
+                {
+                    tempDir.TryDispose();
+                    Log.Warning("Refusing to download temporary NicoNico video with unsafe URL: {Url}",
+                        videoInfo.VideoUrl);
+                    return null;
+                }
+
                 using var process = new Process();
                 process.StartInfo = new()
                 {
@@ -183,7 +192,7 @@ public static partial class NicoRestreamService
                     CreateNoWindow = true,
                     StandardOutputEncoding = Encoding.UTF8,
                     StandardErrorEncoding = Encoding.UTF8,
-                    Arguments = $"-q -o \"{tempDownloadPath}\" --remux-video mp4 \"{videoInfo.VideoUrl}\""
+                    Arguments = $"-q -o \"{tempDownloadPath}\" --remux-video mp4 {urlArg}"
                 };
 
                 process.Start();

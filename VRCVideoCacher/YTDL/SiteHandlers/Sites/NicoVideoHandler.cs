@@ -16,7 +16,14 @@ public partial class NicoVideoHandler : Handler<NicoVideoHandler>
     private const string UnityPlayerFormat =
         "(mp4/best)[vcodec!^=av01][vcodec!^=vp09][vcodec!^=vp9][height<=?1080][height>=?64][width>=?64][protocol^=http]";
 
-    public override bool CanHandle(Uri uri) => Hosts.Any(h => uri.Host.EndsWith(h, StringComparison.OrdinalIgnoreCase));
+    // Match the parsed host at a label boundary, never a bare suffix: "evil-nicovideo.jp" also ends with
+    // "nicovideo.jp". Subdomains (www., live., sp.) stay valid, and userinfo is rejected outright.
+    public override bool CanHandle(Uri uri) =>
+        (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
+        && string.IsNullOrEmpty(uri.UserInfo)
+        && Hosts.Any(h =>
+            uri.Host.Equals(h, StringComparison.OrdinalIgnoreCase)
+            || uri.Host.EndsWith($".{h}", StringComparison.OrdinalIgnoreCase));
 
     public override Task<VideoInfo?> GetVideoInfo(string url, Uri uri, bool avPro)
     {
