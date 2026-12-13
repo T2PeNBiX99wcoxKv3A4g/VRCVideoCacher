@@ -4,7 +4,6 @@
         <OutputType>WinExe</OutputType>
         <TargetFramework>net11.0</TargetFramework>
         <Version>2026.12.13</Version>
-        <SentryNoSourceLink>true</SentryNoSourceLink>
         <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
@@ -72,18 +71,11 @@
         <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
         <!-- IL2037: EF Core 10 DynamicDependency on ExecuteUpdate overload not resolvable by ILLink -->
         <NoWarn>$(NoWarn);IL2037</NoWarn>
-        <!-- Sentry symbol upload for readable stack traces (requires SENTRY_AUTH_TOKEN env var) -->
-        <SentryUploadSymbols Condition="'$(SENTRY_AUTH_TOKEN)' != ''">true</SentryUploadSymbols>
-        <SentryUploadSources Condition="'$(SENTRY_AUTH_TOKEN)' != ''">true</SentryUploadSources>
-        <SentryOrg>phoenixvr</SentryOrg>
-        <SentryProject>vrcvideocacher</SentryProject>
-        <SentryUrl>https://sentry.ellyvr.dev</SentryUrl>
-        <!-- Keep PDB as a separate file so Sentry's MSBuild task can upload it -->
         <DebugType>portable</DebugType>
     </PropertyGroup>
 
     <!-- SABR feature-branch test build. Same as Release, but:
-           * version becomes 2026.x.y-sabr, so testers (and Sentry) can tell it apart at a glance;
+           * version becomes 2026.x.y-sabr, so testers can tell it apart at a glance;
            * the self-updater is disabled (see SABRRELEASE in Program.cs). That is NOT optional: "-sabr"
              is a SemVer PRERELEASE, which ranks BELOW the plain release, so the updater would decide
              mainline is newer and overwrite every tester's build with it. -->
@@ -118,13 +110,6 @@
         <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
         <!-- IL2037: EF Core 10 DynamicDependency on ExecuteUpdate overload not resolvable by ILLink -->
         <NoWarn>$(NoWarn);IL2037</NoWarn>
-        <!-- Sentry symbol upload for readable stack traces (requires SENTRY_AUTH_TOKEN env var) -->
-        <SentryUploadSymbols Condition="'$(SENTRY_AUTH_TOKEN)' != ''">true</SentryUploadSymbols>
-        <SentryUploadSources Condition="'$(SENTRY_AUTH_TOKEN)' != ''">true</SentryUploadSources>
-        <SentryOrg>phoenixvr</SentryOrg>
-        <SentryProject>vrcvideocacher</SentryProject>
-        <SentryUrl>https://sentry.ellyvr.dev</SentryUrl>
-        <!-- Keep PDB as a separate file so Sentry's MSBuild task can upload it -->
         <DebugType>portable</DebugType>
     </PropertyGroup>
 
@@ -155,8 +140,6 @@
         <PackageReference Include="Newtonsoft.Json" Version="13.0.4"/>
         <PackageReference Include="securifybv.ShellLink" Version="0.1.0"/>
         <PackageReference Include="Semver" Version="3.0.0"/>
-        <PackageReference Include="Sentry" Version="7.1.0" />
-        <PackageReference Include="Sentry.Serilog" Version="7.1.0" />
         <PackageReference Include="Serilog" Version="4.4.2"/>
         <PackageReference Include="Serilog.Expressions" Version="5.1.1"/>
         <PackageReference Include="Serilog.Sinks.Console" Version="6.1.2"/>

@@ -1,7 +1,6 @@
 ﻿using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using Sentry.Serilog;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
@@ -14,7 +13,6 @@ namespace VRCVideoCacher.Utils;
 
 public static class LoggerUtils
 {
-    private const string SentryDsn = "https://233e3c027a6239500a4bb3ba81f99ddd@sentry.ellyvr.dev/19";
     private static readonly string LogsPath = Path.Join(Program.DataPath, "Logs");
     private static DateTime? LoggerStartDateTime;
     private static int _desktopServiceNoticeLogged;
@@ -37,9 +35,6 @@ public static class LoggerUtils
 
     public static void InitializeLogger()
     {
-        if (LaunchArgs.ErrorReporting)
-            SentrySdk.Init(ConfigureSentryOptions);
-
         LoggerStartDateTime = DateTime.Now;
         var loggerConfiguration = new LoggerConfiguration()
             // Information and above by default; the LogViewer's Debug toggle lowers LevelSwitch at runtime.
@@ -52,9 +47,6 @@ public static class LoggerUtils
                 Path.Combine(LogsPath, "VRCVideoCacher.log"),
                 rollingInterval: RollingInterval.Day,
                 retainedFileCountLimit: 5);
-
-        if (LaunchArgs.ErrorReporting)
-            loggerConfiguration = loggerConfiguration.WriteTo.Sentry();
 
         if (LaunchArgs.HasGui && !LaunchArgs.Uninstall)
             loggerConfiguration = loggerConfiguration.WriteTo.Sink(new UiLogSink());
@@ -85,18 +77,6 @@ public static class LoggerUtils
 
         Try.Run(() =>
         {
-            if (!LaunchArgs.ErrorReporting) return;
-            SentrySdk.ConfigureScope(scope =>
-            {
-                var configPath = Path.Join(Program.DataPath, "Config.json");
-                if (File.Exists(configPath))
-                    scope.AddAttachment(configPath);
-            });
-            SentrySdk.CaptureException(ex);
-        });
-
-        Try.Run(() =>
-        {
             Program.Logger.Error(ex, "{Message}", message);
 
             var logFile = Path.Combine(LogsPath, $"VRCVideoCacher{LoggerStartDateTime ?? DateTime.Now:yyyyMMdd}.log");
@@ -124,22 +104,5 @@ public static class LoggerUtils
         {
             ErrorName: "org.freedesktop.DBus.Error.ServiceUnknown"
         };
-    }
-
-    private static void ConfigureSentryOptions(SentryOptions o)
-    {
-        o.UseSerilog();
-        o.DefaultTags["noGui"] = LaunchArgs.HasGui.ToString();
-        o.DefaultTags["globalPath"] = LaunchArgs.UseGlobalPath.ToString();
-        o.Dsn = SentryDsn;
-        o.AutoSessionTracking = true;
-        o.IsGlobalModeEnabled = true;
-        o.Release = Program.Version;
-        var platform = OperatingSystem.IsLinux() ? "linux" : "windows";
-#if STEAMRELEASE
-        o.Environment = $"steam-{platform}";
-#else
-        o.Environment = platform;
-#endif
     }
 }

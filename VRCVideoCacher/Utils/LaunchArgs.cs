@@ -4,7 +4,6 @@ public static class LaunchArgs
 {
     private const string AdminBypassArg = "--bypass-admin-warning";
     private const string NoGuiArg = "--no-gui";
-    private const string DisableErrorReportingArg = "--disable-error-reporting";
     private const string GlobalPathArg = "--global-path";
     private const string OldPidArg = "--old-pid";
     private const string KillExistingInstanceArg = "--kill-existing-instance";
@@ -20,7 +19,6 @@ public static class LaunchArgs
 
     public static bool IsBypassArgumentPresent;
     public static bool HasGui = true;
-    public static bool ErrorReporting = true;
     public static bool UseGlobalPath;
     public static int? OldPid;
     public static bool KillExistingInstance;
@@ -45,9 +43,6 @@ public static class LaunchArgs
 
             if (arg.Equals(NoGuiArg, StringComparison.OrdinalIgnoreCase))
                 HasGui = false;
-
-            if (arg.Equals(DisableErrorReportingArg, StringComparison.OrdinalIgnoreCase))
-                ErrorReporting = false;
 
             if (arg.Equals(GlobalPathArg, StringComparison.OrdinalIgnoreCase))
                 UseGlobalPath = true;
@@ -102,9 +97,6 @@ public static class LaunchArgs
 
         if (!HasGui)
             args.Add(NoGuiArg);
-
-        if (!ErrorReporting)
-            args.Add(DisableErrorReportingArg);
 
         if (UseGlobalPath)
             args.Add(GlobalPathArg);

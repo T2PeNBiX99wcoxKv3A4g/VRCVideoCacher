@@ -31,7 +31,7 @@
 
     <!--
         Share code with VRCVideoCacher by compiling the helper sources straight into this assembly.
-        Do NOT ProjectReference VRCVideoCacher: it is a WinExe that pulls in Avalonia, EF Core, Sentry, ...
+        Do NOT ProjectReference VRCVideoCacher: it is a WinExe that pulls in Avalonia, EF Core, Steamworks, ...
         which would bloat the stub and break the AOT/trimmed/single-file publish. Linking the sources keeps
         a single source of truth without dragging those dependencies along.
 
