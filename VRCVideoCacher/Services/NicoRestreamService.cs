@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
@@ -260,9 +261,16 @@ public static partial class NicoRestreamService
         {
             context.Response.StatusCode = 200;
             context.Response.ContentLength64 = fileLength;
-            await using var fs = File.OpenRead(filePath);
+            await using var fs = new FileStream(filePath, new FileStreamOptions
+            {
+                Mode = FileMode.Open,
+                Access = FileAccess.Read,
+                Share = FileShare.Read,
+                BufferSize = 81920,
+                Options = FileOptions.Asynchronous | FileOptions.SequentialScan
+            });
             await using var os = context.OpenResponseStream();
-            await fs.CopyToAsync(os);
+            await fs.CopyToAsync(os, 81920);
             context.SetHandled();
             return;
         }
@@ -294,11 +302,19 @@ public static partial class NicoRestreamService
         context.Response.ContentLength64 = length;
         context.Response.Headers["Content-Range"] = $"bytes {start}-{end}/{fileLength}";
 
-        await using (var fs = File.OpenRead(filePath))
-        await using (var os = context.OpenResponseStream())
+        var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
         {
+            await using var fs = new FileStream(filePath, new FileStreamOptions
+            {
+                Mode = FileMode.Open,
+                Access = FileAccess.Read,
+                Share = FileShare.Read,
+                BufferSize = 81920,
+                Options = FileOptions.Asynchronous | FileOptions.SequentialScan
+            });
+            await using var os = context.OpenResponseStream();
             fs.Seek(start, SeekOrigin.Begin);
-            var buffer = new byte[64 * 1024];
             var remaining = length;
             while (remaining > 0)
             {
@@ -308,6 +324,10 @@ public static partial class NicoRestreamService
                 await os.WriteAsync(buffer.AsMemory(0, read));
                 remaining -= read;
             }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         context.SetHandled();

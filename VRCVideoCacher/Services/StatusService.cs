@@ -51,13 +51,16 @@ public sealed class StatusActivity : IDisposable
     /// <summary>Update the completion fraction (0..1). Throttled by the UI so calling it per chunk is fine.</summary>
     public void Report(double fraction)
     {
-        Progress = Math.Clamp(fraction, 0, 1);
+        var clamped = Math.Clamp(fraction, 0, 1);
+        if (Progress == clamped) return;
+        Progress = clamped;
         StatusService.NotifyChanged();
     }
 
     /// <summary>Change the label mid-activity (e.g. a phase change).</summary>
     public void SetText(string text)
     {
+        if (_text == text) return;
         _text = text;
         StatusService.NotifyChanged();
     }

@@ -18,7 +18,10 @@ public partial class YouTubeHandler : Handler<YouTubeHandler>
         if (match.Success)
             videoId = match.Groups[1].Value;
         else if (uri.AbsolutePath.StartsWith("/shorts/"))
-            videoId = uri.AbsolutePath.Split('/')[^1];
+        {
+            var path = uri.AbsolutePath;
+            videoId = path[(path.LastIndexOf('/') + 1)..];
+        }
         else if (uri.AbsolutePath.TrimEnd('/').EndsWith("/live"))
             videoId = "live";
 

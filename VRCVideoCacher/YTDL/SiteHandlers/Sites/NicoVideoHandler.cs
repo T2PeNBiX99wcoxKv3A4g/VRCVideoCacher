@@ -11,25 +11,49 @@ public partial class NicoVideoHandler : Handler<NicoVideoHandler>
         "nico.ms"
     ];
 
+    private static readonly string[] HostSuffixes = Hosts.Select(host => $".{host}").ToArray();
+
     // Match the parsed host at a label boundary, never a bare suffix: "evil-nicovideo.jp" also ends with
     // "nicovideo.jp". Subdomains (www., live., sp.) stay valid, and userinfo is rejected outright.
-    public override bool CanHandle(Uri uri) =>
-        (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
-        && string.IsNullOrEmpty(uri.UserInfo)
-        && Hosts.Any(h =>
-            uri.Host.Equals(h, StringComparison.OrdinalIgnoreCase)
-            || uri.Host.EndsWith($".{h}", StringComparison.OrdinalIgnoreCase));
+    public override bool CanHandle(Uri uri)
+    {
+        if ((uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp) ||
+            !string.IsNullOrEmpty(uri.UserInfo))
+            return false;
+
+        var host = uri.Host;
+        for (var i = 0; i < Hosts.Length; i++)
+            if (host.Equals(Hosts[i], StringComparison.OrdinalIgnoreCase) ||
+                host.EndsWith(HostSuffixes[i], StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
 
     public override Task<VideoInfo?> GetVideoInfo(string url, Uri uri, bool avPro)
     {
-        var cleanUrl = url.Trim().Split('?')[0].Split('#')[0];
-        var (m, group) = new[]
-        {
-            (NicoID1().Match(cleanUrl), 4), (NicoID2().Match(cleanUrl), 2), (NicoID3().Match(cleanUrl), 2),
-            (NicoID4().Match(cleanUrl), 1)
-        }.FirstOrDefault(x => x.Item1.Success);
+        var trimmed = url.Trim();
+        var cut = trimmed.IndexOfAny('?', '#');
+        var cleanUrl = cut >= 0 ? trimmed[..cut] : trimmed;
 
-        if (m?.Success != true)
+        var m = NicoID1().Match(cleanUrl);
+        var group = 4;
+        if (!m.Success)
+        {
+            m = NicoID2().Match(cleanUrl);
+            group = 2;
+        }
+        if (!m.Success)
+        {
+            m = NicoID3().Match(cleanUrl);
+            group = 2;
+        }
+        if (!m.Success)
+        {
+            m = NicoID4().Match(cleanUrl);
+            group = 1;
+        }
+
+        if (!m.Success)
         {
             Log.Warning("Failed to parse video ID from Nico Nico URL: {Url}", url);
             return Task.FromResult<VideoInfo?>(null);

@@ -43,16 +43,11 @@ public partial class CacheManager
     {
         _cachedAssets.Clear();
         Directory.CreateDirectory(CachePath);
-        var files = Directory.GetFiles(CachePath);
-
         _building = true;
         try
         {
-            foreach (var path in files)
-            {
-                var file = Path.GetFileName(path);
-                AddToCache(file);
-            }
+            foreach (var path in Directory.EnumerateFiles(CachePath))
+                AddToCache(Path.GetFileName(path));
         }
         finally
         {
@@ -77,10 +72,11 @@ public partial class CacheManager
                 return;
 
             var recentPlayHistory = await DatabaseManager.GetPlayHistoryAsync();
+            var recentIds = recentPlayHistory.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
             var oldestFiles = _cachedAssets.OrderBy(x => x.Value.LastModified).ToList();
-            while (cacheSize >= maxCacheSize && oldestFiles.Count > 0)
+            foreach (var oldestFile in oldestFiles)
             {
-                var oldestFile = oldestFiles.First();
+                if (cacheSize < maxCacheSize) break;
                 var filePath = Path.Join(CachePath, oldestFile.Value.FileName);
                 if (File.Exists(filePath))
                 {
@@ -89,7 +85,7 @@ public partial class CacheManager
 
                     // delete thumbnail if not in recent history
                     var videoId = Path.GetFileNameWithoutExtension(oldestFile.Value.FileName);
-                    if (recentPlayHistory.All(h => h.Id != videoId))
+                    if (!recentIds.Contains(videoId))
                     {
                         var thumbnailPath = ThumbnailManager.GetThumbnailPath(videoId);
                         if (File.Exists(thumbnailPath))
@@ -98,7 +94,6 @@ public partial class CacheManager
                 }
 
                 _cachedAssets.TryRemove(oldestFile.Key, out _);
-                oldestFiles.RemoveAt(0);
             }
         }
         finally
@@ -111,20 +106,22 @@ public partial class CacheManager
     public void AddToCache(string fileName)
     {
         var filePath = Path.Join(CachePath, fileName);
-        if (!File.Exists(filePath))
+        var fileInfo = new FileInfo(filePath);
+        if (!fileInfo.Exists)
             return;
 
-        var fileInfo = new FileInfo(filePath);
+        var length = fileInfo.Length;
+        var lastModified = fileInfo.LastWriteTimeUtc;
         var videoCache = new VideoCache
         {
             FileName = fileName,
-            Size = fileInfo.Length,
-            LastModified = fileInfo.LastWriteTimeUtc
+            Size = length,
+            LastModified = lastModified
         };
 
         var existingCache = _cachedAssets.GetOrAdd(videoCache.FileName, videoCache);
-        existingCache.Size = fileInfo.Length;
-        existingCache.LastModified = fileInfo.LastWriteTimeUtc;
+        existingCache.Size = length;
+        existingCache.LastModified = lastModified;
 
         OnCacheChanged?.Invoke(fileName, CacheChangeType.Added);
         if (!_building)
@@ -133,7 +130,10 @@ public partial class CacheManager
 
     private long GetCacheSize()
     {
-        return _cachedAssets.Sum(cache => cache.Value.Size);
+        long size = 0;
+        foreach (var cache in _cachedAssets)
+            size += cache.Value.Size;
+        return size;
     }
 
     // Public accessors for UI
@@ -168,6 +168,7 @@ public partial class CacheManager
     public async Task ClearCache()
     {
         var recentPlayHistory = await DatabaseManager.GetPlayHistoryAsync();
+        var recentIds = recentPlayHistory.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         var files = _cachedAssets.Keys.ToList();
         foreach (var fileName in files)
         {
@@ -181,7 +182,7 @@ public partial class CacheManager
 
                 // delete thumbnail if not in recent history
                 var videoId = Path.GetFileNameWithoutExtension(fileName);
-                if (recentPlayHistory.Any(h => h.Id == videoId)) return;
+                if (recentIds.Contains(videoId)) return;
                 var thumbnailPath = ThumbnailManager.GetThumbnailPath(videoId);
                 if (File.Exists(thumbnailPath))
                     File.Delete(thumbnailPath);

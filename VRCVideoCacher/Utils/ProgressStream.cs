@@ -14,6 +14,8 @@ public sealed class ProgressStream : Stream
     private readonly TimeSpan? _stallTimeout;
     private long _read;
     private double _lastReported = -1;
+    private CancellationTokenSource? _stallCts;
+    private CancellationToken _stallToken;
 
     /// <param name="stallTimeout">
     /// If set, a single read that receives no data within this window throws a <see cref="TimeoutException"/>.
@@ -33,7 +35,16 @@ public sealed class ProgressStream : Stream
         if (_stallTimeout is not { } stall)
             return await _inner.ReadAsync(buffer, cancellationToken);
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        // Reuse one linked source per stream instead of allocating a CTS and timer for every chunk.
+        var cts = _stallCts;
+        if (cts is null || _stallToken != cancellationToken || cts.IsCancellationRequested)
+        {
+            cts?.Dispose();
+            cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _stallCts = cts;
+            _stallToken = cancellationToken;
+        }
+
         cts.CancelAfter(stall);
         try
         {
@@ -42,6 +53,11 @@ public sealed class ProgressStream : Stream
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException($"Download stalled: no data received for {stall.TotalSeconds:0}s.");
+        }
+        finally
+        {
+            if (!cts.IsCancellationRequested)
+                cts.CancelAfter(Timeout.Infinite);
         }
     }
 
@@ -101,12 +117,18 @@ public sealed class ProgressStream : Stream
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
+            _stallCts?.Dispose();
+            _stallCts = null;
             _inner.Dispose();
+        }
         base.Dispose(disposing);
     }
 
     public override async ValueTask DisposeAsync()
     {
+        _stallCts?.Dispose();
+        _stallCts = null;
         await _inner.DisposeAsync();
         await base.DisposeAsync();
     }

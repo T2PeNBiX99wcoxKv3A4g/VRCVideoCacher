@@ -79,6 +79,7 @@ public sealed class DirectMediaDownloader
 
     private const int MaxPlaylistTextLength = 16 * 1024 * 1024;
     private const int HttpRetries = 3;
+    private const int HlsSegmentConcurrency = 4;
     private const string CancelledByPeerError = "Download cancelled.";
 
     private readonly HttpClient _http;
@@ -185,11 +186,23 @@ public sealed class DirectMediaDownloader
             }
             else
             {
-                await using var sourceStream = new FileStream(inputs[0], FileMode.Open, FileAccess.Read,
-                    FileShare.Read, 81920, useAsync: true);
-                await using var destinationStream = new FileStream(tempOutput, FileMode.Create, FileAccess.Write,
-                    FileShare.None, 81920, useAsync: true);
-                await sourceStream.CopyToAsync(destinationStream, ct);
+                await using var sourceStream = new FileStream(inputs[0], new FileStreamOptions
+                {
+                    Mode = FileMode.Open,
+                    Access = FileAccess.Read,
+                    Share = FileShare.Read,
+                    BufferSize = 81920,
+                    Options = FileOptions.Asynchronous | FileOptions.SequentialScan
+                });
+                await using var destinationStream = new FileStream(tempOutput, new FileStreamOptions
+                {
+                    Mode = FileMode.Create,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    BufferSize = 81920,
+                    Options = FileOptions.Asynchronous | FileOptions.SequentialScan
+                });
+                await SafeCopy.TryCopyAsync(sourceStream, destinationStream, 0, ct);
             }
 
             if (!File.Exists(tempOutput) || new FileInfo(tempOutput).Length == 0)
@@ -278,16 +291,21 @@ public sealed class DirectMediaDownloader
                 cookie, report, ct);
         }
 
-        var extension = KnownMediaExtensions.Contains(Path.GetExtension(finalUri.AbsolutePath))
-            ? Path.GetExtension(finalUri.AbsolutePath).ToLowerInvariant()
-            : ".bin";
+        var pathExtension = Path.GetExtension(finalUri.AbsolutePath);
+        var extension = KnownMediaExtensions.Contains(pathExtension) ? pathExtension.ToLowerInvariant() : ".bin";
         var destinationPath = Path.Join(tempDir, $"source_{index}{extension}");
 
         await using var prefixed = new PrefixedStream(head, headLength, stream);
         await using var progressStream = new ProgressStream(prefixed, response.Content.Headers.ContentLength,
             p => report?.Invoke(p), options.StallTimeout);
-        await using var fileStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write,
-            FileShare.None, 81920, useAsync: true);
+        await using var fileStream = new FileStream(destinationPath, new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            BufferSize = 81920,
+            Options = FileOptions.Asynchronous | FileOptions.SequentialScan
+        });
 
         if (!await SafeCopy.TryCopyAsync(progressStream, fileStream, budget.Enabled ? remaining : 0, ct))
             return SourceDownload.Fail("Download size limit exceeded.");
@@ -411,8 +429,14 @@ public sealed class DirectMediaDownloader
         var maxLiveDuration = options.MaxLiveDuration ?? DefaultMaxLiveDuration;
         var started = Stopwatch.StartNew();
 
-        await using var output = new FileStream(destinationPath, FileMode.Create, FileAccess.Write,
-            FileShare.None, 81920, useAsync: true);
+        await using var output = new FileStream(destinationPath, new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            BufferSize = 81920,
+            Options = FileOptions.Asynchronous | FileOptions.SequentialScan
+        });
 
         var firstError = await ProcessAsync(info, live: isLive);
         if (firstError is not null)
@@ -463,7 +487,10 @@ public sealed class DirectMediaDownloader
         report?.Invoke(1);
         return SourceDownload.Ok(destinationPath, totalBytes);
 
-        async Task<string?> ProcessAsync(HlsMediaPlaylist playlist, bool live)
+        async Task<string?> ProcessAsync(HlsMediaPlaylist playlist, bool live) =>
+            live ? await ProcessLiveAsync(playlist) : await ProcessVodAsync(playlist);
+
+        async Task<string?> ProcessLiveAsync(HlsMediaPlaylist playlist)
         {
             var total = playlist.Segments.Count;
             for (var i = 0; i < total; i++)
@@ -475,23 +502,148 @@ public sealed class DirectMediaDownloader
 
                 Action<double>? segmentProgress = report is null
                     ? null
-                    : live
-                        ? _ => report(Math.Min(0.99, 1 - 1.0 / (segmentCount + 2)))
-                        : p => report((i + p) / total);
+                    : _ => report(Math.Min(0.99, 1 - 1.0 / (segmentCount + 2)));
 
                 var segmentResult = await DownloadSegmentAsync(source, segment, output, keys, writtenMaps, budget,
-                    cookie, options, segmentProgress, allowSkipMissing: live, ct);
+                    cookie, options, segmentProgress, allowSkipMissing: true, ct);
                 if (segmentResult.Error is not null)
                     return segmentResult.Error;
 
                 totalBytes += segmentResult.Bytes;
                 segmentCount++;
-                if (live)
-                    report?.Invoke(Math.Min(0.99, 1 - 1.0 / (segmentCount + 1)));
-                else
-                    report?.Invoke((i + 1) / (double)total);
+                report?.Invoke(Math.Min(0.99, 1 - 1.0 / (segmentCount + 1)));
             }
             return null;
+        }
+
+        async Task<string?> ProcessVodAsync(HlsMediaPlaylist playlist)
+        {
+            var total = playlist.Segments.Count;
+            var lastProgress = -1.0;
+            var progressGate = new object();
+            void ReportProgress(double value)
+            {
+                if (report is null) return;
+                var clamped = Math.Clamp(value, 0, 1);
+                lock (progressGate)
+                {
+                    if (clamped < lastProgress) return;
+                    lastProgress = clamped;
+                    report(clamped);
+                }
+            }
+
+            using var downloadCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var token = downloadCts.Token;
+            var pending = new Queue<PendingSegment>();
+            var tasks = new List<Task<SegmentDownload>>();
+            var tempFiles = new List<string>();
+            var outputDir = Path.GetDirectoryName(destinationPath) ?? "";
+            var tempPrefix = $"{Path.GetFileName(destinationPath)}.seg";
+            try
+            {
+                for (var i = 0; i < total; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var segment = playlist.Segments[i];
+                    var key = $"{segment.MediaSequence}|{segment.Uri.AbsoluteUri}|{segment.ByteRange?.Offset}:{segment.ByteRange?.Length}";
+                    if (!seenSegments.Add(key)) continue;
+
+                    var (keyBytes, keyError) = await ResolveKeyAsync(source, segment, keys, cookie, token);
+                    if (keyError is not null)
+                        return await FailVodAsync(keyError);
+
+                    var index = i;
+                    Action<double>? segmentProgress = report is null
+                        ? null
+                        : p => ReportProgress((index + p) / total);
+                    var tempPath = Path.Join(outputDir, $"{tempPrefix}{i}.tmp");
+                    tempFiles.Add(tempPath);
+                    var task = FetchVodSegmentToFileAsync(source, segment, tempPath, keyBytes, budget, cookie,
+                        options, segmentProgress, token);
+                    tasks.Add(task);
+                    pending.Enqueue(new(index, segment, tempPath, task));
+
+                    if (pending.Count >= HlsSegmentConcurrency)
+                    {
+                        var error = await AppendNextAsync();
+                        if (error is not null)
+                            return await FailVodAsync(error);
+                    }
+                }
+
+                while (pending.Count > 0)
+                {
+                    var error = await AppendNextAsync();
+                    if (error is not null)
+                        return await FailVodAsync(error);
+                }
+                return null;
+            }
+            finally
+            {
+                if (pending.Count > 0 || tasks.Any(task => !task.IsCompleted))
+                    await downloadCts.CancelAsync();
+                foreach (var task in tasks)
+                {
+                    try
+                    {
+                        await task;
+                    }
+                    catch
+                    {
+                        // The first failure is already reported; this only observes sibling tasks.
+                    }
+                }
+                foreach (var tempFile in tempFiles)
+                    Try.Run(() => File.Delete(tempFile));
+            }
+
+            async Task<string?> FailVodAsync(string error)
+            {
+                await downloadCts.CancelAsync();
+                pending.Clear();
+                return error;
+            }
+
+            async Task<string?> AppendNextAsync()
+            {
+                var item = pending.Dequeue();
+                if (item.Segment.MapUri is { } mapUri)
+                {
+                    var mapKey = $"{mapUri.AbsoluteUri}|{item.Segment.MapByteRange?.Offset}|{item.Segment.MapByteRange?.Length}";
+                    if (writtenMaps.Add(mapKey))
+                    {
+                        var mapResult = await DownloadMapAsync(source, mapUri, item.Segment.MapByteRange, output,
+                            budget, cookie, options, token);
+                        if (mapResult.Error is not null)
+                            return mapResult.Error;
+                        budget.Add(mapResult.Bytes);
+                        if (budget.Exceeded)
+                            return "Download size limit exceeded.";
+                    }
+                }
+
+                var result = await item.Task;
+                if (result.Error is not null)
+                    return result.Error;
+
+                await using (var file = new FileStream(item.TempPath, new FileStreamOptions
+                {
+                    Mode = FileMode.Open,
+                    Access = FileAccess.Read,
+                    Share = FileShare.Read,
+                    BufferSize = 81920,
+                    Options = FileOptions.Asynchronous | FileOptions.SequentialScan
+                }))
+                    await SafeCopy.TryCopyAsync(file, output, 0, token);
+
+                Try.Run(() => File.Delete(item.TempPath));
+                totalBytes += result.Bytes;
+                segmentCount++;
+                ReportProgress((item.Index + 1) / (double)total);
+                return null;
+            }
         }
     }
 
@@ -526,25 +678,80 @@ public sealed class DirectMediaDownloader
         if (budget.Enabled && remaining <= 0)
             return SegmentDownload.Fail("Download size limit exceeded.");
 
-        byte[]? keyBytes = null;
-        if (segment.Key is { } key)
-        {
-            if (!key.Method.Equals("AES-128", StringComparison.OrdinalIgnoreCase))
-                return SegmentDownload.Fail($"Unsupported HLS encryption: {key.Method}");
-            if (key.Uri is null)
-                return SegmentDownload.Fail("HLS AES-128 key has no URI.");
+        var (keyBytes, keyError) = await ResolveKeyAsync(source, segment, keys, cookie, ct);
+        if (keyError is not null)
+            return SegmentDownload.Fail(keyError);
 
-            if (!keys.TryGetValue(key.Uri.AbsoluteUri, out keyBytes))
-            {
-                using var keyResponse = await SendAsync(source, key.Uri, cookie, null, ct);
-                if (!keyResponse.IsSuccessStatusCode)
-                    return SegmentDownload.Fail($"HTTP {(int)keyResponse.StatusCode} for HLS key {key.Uri}");
-                keyBytes = await keyResponse.Content.ReadAsByteArrayAsync(ct);
-                if (keyBytes.Length != 16)
-                    return SegmentDownload.Fail("HLS AES-128 key must be 16 bytes.");
-                keys[key.Uri.AbsoluteUri] = keyBytes;
-            }
+        return await TransferSegmentAsync(source, segment, output, keyBytes, budget, cookie, options, progress,
+            allowSkipMissing, ct);
+    }
+
+    private async Task<SegmentDownload> FetchVodSegmentToFileAsync(
+        MediaSource source,
+        HlsSegment segment,
+        string tempPath,
+        byte[]? keyBytes,
+        DownloadBudget budget,
+        string? cookie,
+        DownloadOptions options,
+        Action<double>? progress,
+        CancellationToken ct)
+    {
+        await using var file = new FileStream(tempPath, new FileStreamOptions
+        {
+            Mode = FileMode.Create,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            BufferSize = 81920,
+            Options = FileOptions.Asynchronous | FileOptions.SequentialScan
+        });
+        return await TransferSegmentAsync(source, segment, file, keyBytes, budget, cookie, options, progress,
+            allowSkipMissing: false, ct);
+    }
+
+    private async Task<(byte[]? KeyBytes, string? Error)> ResolveKeyAsync(
+        MediaSource source,
+        HlsSegment segment,
+        Dictionary<string, byte[]> keys,
+        string? cookie,
+        CancellationToken ct)
+    {
+        if (segment.Key is not { } key)
+            return (null, null);
+        if (!key.Method.Equals("AES-128", StringComparison.OrdinalIgnoreCase))
+            return (null, $"Unsupported HLS encryption: {key.Method}");
+        if (key.Uri is null)
+            return (null, "HLS AES-128 key has no URI.");
+
+        if (!keys.TryGetValue(key.Uri.AbsoluteUri, out var keyBytes))
+        {
+            using var keyResponse = await SendAsync(source, key.Uri, cookie, null, ct);
+            if (!keyResponse.IsSuccessStatusCode)
+                return (null, $"HTTP {(int)keyResponse.StatusCode} for HLS key {key.Uri}");
+            keyBytes = await keyResponse.Content.ReadAsByteArrayAsync(ct);
+            if (keyBytes.Length != 16)
+                return (null, "HLS AES-128 key must be 16 bytes.");
+            keys[key.Uri.AbsoluteUri] = keyBytes;
         }
+
+        return (keyBytes, null);
+    }
+
+    private async Task<SegmentDownload> TransferSegmentAsync(
+        MediaSource source,
+        HlsSegment segment,
+        Stream output,
+        byte[]? keyBytes,
+        DownloadBudget budget,
+        string? cookie,
+        DownloadOptions options,
+        Action<double>? progress,
+        bool allowSkipMissing,
+        CancellationToken ct)
+    {
+        var remaining = budget.Remaining;
+        if (budget.Enabled && remaining <= 0)
+            return SegmentDownload.Fail("Download size limit exceeded.");
 
         using var segmentResponse = await SendSegmentAsync(source, segment.Uri, cookie, segment.ByteRange, ct);
         if (!segmentResponse.IsSuccessStatusCode)
@@ -568,13 +775,9 @@ public sealed class DirectMediaDownloader
             p => progress?.Invoke(p),
             options.StallTimeout);
 
+        var before = output.Position;
         if (keyBytes is not null)
         {
-            using var encrypted = new MemoryStream();
-            if (!await SafeCopy.TryCopyAsync(progressStream, encrypted, copyLimit, ct))
-                return SegmentDownload.Fail("Download size limit exceeded.");
-
-            byte[] decrypted;
             try
             {
                 using var aes = Aes.Create();
@@ -583,27 +786,20 @@ public sealed class DirectMediaDownloader
                 aes.Mode = CipherMode.CBC;
                 aes.Padding = PaddingMode.PKCS7;
                 using var decryptor = aes.CreateDecryptor();
-                var encryptedBytes = encrypted.ToArray();
-                decrypted = decryptor.TransformFinalBlock(encryptedBytes, 0, encryptedBytes.Length);
+                await using var crypto = new CryptoStream(progressStream, decryptor, CryptoStreamMode.Read);
+                if (!await SafeCopy.TryCopyAsync(crypto, output, copyLimit, ct))
+                    return SegmentDownload.Fail("Download size limit exceeded.");
             }
             catch (CryptographicException ex)
             {
                 return SegmentDownload.Fail($"Failed to decrypt HLS segment: {ex.Message}");
             }
-
-            if (budget.Enabled && decrypted.Length > remaining)
-                return SegmentDownload.Fail("Download size limit exceeded.");
-
-            await output.WriteAsync(decrypted, ct);
-            budget.Add(decrypted.Length);
-            if (budget.Exceeded)
-                return SegmentDownload.Fail("Download size limit exceeded.");
-            return new(decrypted.Length, null);
+        }
+        else if (!await SafeCopy.TryCopyAsync(progressStream, output, copyLimit, ct))
+        {
+            return SegmentDownload.Fail("Download size limit exceeded.");
         }
 
-        var before = output.Position;
-        if (!await SafeCopy.TryCopyAsync(progressStream, output, copyLimit, ct))
-            return SegmentDownload.Fail("Download size limit exceeded.");
         var bytesWritten = output.Position - before;
         budget.Add(bytesWritten);
         if (budget.Exceeded)
@@ -783,6 +979,8 @@ public sealed class DirectMediaDownloader
 
         public static SegmentDownload Fail(string error) => new(0, error);
     }
+
+    private sealed record PendingSegment(int Index, HlsSegment Segment, string TempPath, Task<SegmentDownload> Task);
 
     private sealed class DownloadBudget(long limit)
     {

@@ -27,7 +27,7 @@ internal sealed class NicoSegmentMuxer(string ffmpegPath, ILogger log)
 
         await Try.Run(async () =>
         {
-            await WriteConcatenatedAsync(videoInput, videoInit, [videoFragment], ct);
+            await WriteConcatenatedAsync(videoInput, videoInit, videoFragment, ct);
             var hasAudio = audioFragments.Count > 0 && audioInit.Length > 0;
             if (hasAudio)
                 await WriteConcatenatedAsync(audioInput, audioInit, audioFragments, ct);
@@ -74,6 +74,15 @@ internal sealed class NicoSegmentMuxer(string ffmpegPath, ILogger log)
         }).GetOrThrow();
     }
 
+    private static async Task WriteConcatenatedAsync(string path, byte[] init, byte[] fragment, CancellationToken ct)
+    {
+        await using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, true);
+        if (init.Length > 0)
+            await fs.WriteAsync(init, ct);
+        if (fragment.Length > 0)
+            await fs.WriteAsync(fragment, ct);
+    }
+
     private static async Task WriteConcatenatedAsync(string path, byte[] init, IReadOnlyList<byte[]> fragments,
         CancellationToken ct)
     {
@@ -107,7 +116,7 @@ internal sealed class NicoSegmentMuxer(string ffmpegPath, ILogger log)
         {
             var moofSpan = media.Slice(moof.Start, moof.End - moof.Start);
 
-            var mfhd = Children(moofSpan, "mfhd"u8).FirstOrDefault();
+            var mfhd = FirstChild(moofSpan, "mfhd"u8);
             if (mfhd.End != 0)
                 BinaryPrimitives.WriteUInt32BigEndian(moofSpan[(mfhd.Start + 4)..], (uint)sequenceNumber);
 
@@ -122,14 +131,14 @@ internal sealed class NicoSegmentMuxer(string ffmpegPath, ILogger log)
         {
             var trafSpan = media.Slice(moof.Start + traf.Start, traf.End - traf.Start);
 
-            var tfhd = Children(trafSpan, "tfhd"u8).FirstOrDefault();
+            var tfhd = FirstChild(trafSpan, "tfhd"u8);
             if (tfhd.End == 0)
                 continue;
             var trackId = BinaryPrimitives.ReadUInt32BigEndian(trafSpan[(tfhd.Start + 4)..]);
             if (!timescales.TryGetValue(trackId, out var timescale) || timescale == 0)
                 continue;
 
-            var tfdt = Children(trafSpan, "tfdt"u8).FirstOrDefault();
+            var tfdt = FirstChild(trafSpan, "tfdt"u8);
             if (tfdt.End == 0)
                 continue;
 
@@ -147,7 +156,7 @@ internal sealed class NicoSegmentMuxer(string ffmpegPath, ILogger log)
     {
         var result = new Dictionary<uint, uint>();
 
-        var moov = Children(init, "moov"u8).FirstOrDefault();
+        var moov = FirstChild(init, "moov"u8);
         if (moov.End == 0)
             return result;
         var moovSpan = init.Slice(moov.Start, moov.End - moov.Start);
@@ -156,8 +165,8 @@ internal sealed class NicoSegmentMuxer(string ffmpegPath, ILogger log)
         {
             var trakSpan = moovSpan[trak.Start..trak.End];
 
-            var tkhd = Children(trakSpan, "tkhd"u8).FirstOrDefault();
-            var mdia = Children(trakSpan, "mdia"u8).FirstOrDefault();
+            var tkhd = FirstChild(trakSpan, "tkhd"u8);
+            var mdia = FirstChild(trakSpan, "mdia"u8);
             if (tkhd.End == 0 || mdia.End == 0)
                 continue;
 
@@ -165,7 +174,7 @@ internal sealed class NicoSegmentMuxer(string ffmpegPath, ILogger log)
             var trackId = BinaryPrimitives.ReadUInt32BigEndian(tkhdBody[(tkhdBody[0] == 1 ? 20 : 12)..]);
 
             var mdiaSpan = trakSpan[mdia.Start..mdia.End];
-            var mdhd = Children(mdiaSpan, "mdhd"u8).FirstOrDefault();
+            var mdhd = FirstChild(mdiaSpan, "mdhd"u8);
             if (mdhd.End == 0)
                 continue;
 
@@ -176,6 +185,22 @@ internal sealed class NicoSegmentMuxer(string ffmpegPath, ILogger log)
         }
 
         return result;
+    }
+
+    private static (int Start, int End) FirstChild(ReadOnlySpan<byte> data, ReadOnlySpan<byte> type)
+    {
+        var offset = 0;
+        while (offset + 8 <= data.Length)
+        {
+            var size = (int)BinaryPrimitives.ReadUInt32BigEndian(data[offset..]);
+            if (size < 8 || offset + size > data.Length)
+                break;
+            if (data.Slice(offset + 4, 4).SequenceEqual(type))
+                return (offset + 8, offset + size);
+            offset += size;
+        }
+
+        return default;
     }
 
     private static List<(int Start, int End)> Children(ReadOnlySpan<byte> data, ReadOnlySpan<byte> type)

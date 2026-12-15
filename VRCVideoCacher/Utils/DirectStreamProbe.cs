@@ -19,6 +19,9 @@ internal static class DirectStreamProbe
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(15);
     private const int MaxCachedUrls = 64;
     private const int PlaylistPrefixBytes = 512;
+    private static readonly byte[] HlsMarker = "#EXTM3U"u8.ToArray();
+    private static readonly byte[] DashMarker = "<MPD"u8.ToArray();
+    private static readonly byte[] Utf8Bom = [0xEF, 0xBB, 0xBF];
 
     // A world that retries the same URL should not make us probe it every time. Both outcomes are
     // cached briefly; a negative entry only delays recovery by the TTL if the stream comes back.
@@ -78,7 +81,7 @@ internal static class DirectStreamProbe
         }
 
         var isHls = path.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase);
-        var prefix = await ReadPrefixAsync(stream, PlaylistPrefixBytes, isHls ? "#EXTM3U" : "<MPD", cts.Token);
+        var prefix = await ReadPrefixAsync(stream, PlaylistPrefixBytes, isHls ? HlsMarker : DashMarker, cts.Token);
         return LooksLikeMedia(path, prefix);
     }
 
@@ -95,15 +98,31 @@ internal static class DirectStreamProbe
         if (path.EndsWith(".ts", StringComparison.OrdinalIgnoreCase))
             return prefix[0] == 0x47;
 
-        var text = Encoding.UTF8.GetString(prefix);
         if (path.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase))
-            return text.TrimStart('\uFEFF', ' ', '\t', '\r', '\n')
-                .StartsWith("#EXTM3U", StringComparison.Ordinal);
+        {
+            var data = prefix;
+            var i = 0;
+            while (i < data.Length)
+            {
+                if (data[i] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
+                {
+                    i++;
+                    continue;
+                }
+                if (data[i..].StartsWith(Utf8Bom))
+                {
+                    i += Utf8Bom.Length;
+                    continue;
+                }
+                break;
+            }
+            return data[i..].StartsWith(HlsMarker);
+        }
 
-        return text.Contains("<MPD", StringComparison.OrdinalIgnoreCase);
+        return Encoding.UTF8.GetString(prefix).Contains("<MPD", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task<byte[]> ReadPrefixAsync(Stream stream, int maxBytes, string stopMarker,
+    private static async Task<byte[]> ReadPrefixAsync(Stream stream, int maxBytes, byte[] stopMarker,
         CancellationToken ct)
     {
         var buffer = new byte[maxBytes];
@@ -116,7 +135,7 @@ internal static class DirectStreamProbe
                 break;
 
             total += read;
-            if (Encoding.UTF8.GetString(buffer, 0, total).Contains(stopMarker, StringComparison.Ordinal))
+            if (buffer.AsSpan(0, total).IndexOf(stopMarker) >= 0)
                 break;
         }
 
