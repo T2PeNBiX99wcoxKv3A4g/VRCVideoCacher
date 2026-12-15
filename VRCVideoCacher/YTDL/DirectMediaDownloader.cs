@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
@@ -307,12 +308,8 @@ public sealed class DirectMediaDownloader
             Options = FileOptions.Asynchronous | FileOptions.SequentialScan
         });
 
-        if (!await SafeCopy.TryCopyAsync(progressStream, fileStream, budget.Enabled ? remaining : 0, ct))
-            return SourceDownload.Fail("Download size limit exceeded.");
-
-        var bytesWritten = fileStream.Position;
-        budget.Add(bytesWritten);
-        if (budget.Exceeded)
+        var (copied, bytesWritten) = await CopyWithBudgetAsync(progressStream, fileStream, budget, ct);
+        if (!copied)
             return SourceDownload.Fail("Download size limit exceeded.");
         report?.Invoke(1);
         return SourceDownload.Ok(destinationPath, bytesWritten);
@@ -618,9 +615,6 @@ public sealed class DirectMediaDownloader
                             budget, cookie, options, token);
                         if (mapResult.Error is not null)
                             return mapResult.Error;
-                        budget.Add(mapResult.Bytes);
-                        if (budget.Exceeded)
-                            return "Download size limit exceeded.";
                     }
                 }
 
@@ -668,9 +662,6 @@ public sealed class DirectMediaDownloader
                 var mapResult = await DownloadMapAsync(source, mapUri, segment.MapByteRange, output, budget,
                     cookie, options, ct);
                 if (mapResult.Error is not null) return mapResult;
-                budget.Add(mapResult.Bytes);
-                if (budget.Exceeded)
-                    return SegmentDownload.Fail("Download size limit exceeded.");
             }
         }
 
@@ -768,14 +759,13 @@ public sealed class DirectMediaDownloader
             segmentLength > remaining)
             return SegmentDownload.Fail("Download size limit exceeded.");
 
-        var copyLimit = budget.Enabled ? remaining : 0;
         await using var progressStream = new ProgressStream(
             await segmentResponse.Content.ReadAsStreamAsync(ct),
             segmentResponse.Content.Headers.ContentLength,
             p => progress?.Invoke(p),
             options.StallTimeout);
 
-        var before = output.Position;
+        long bytesWritten;
         if (keyBytes is not null)
         {
             try
@@ -787,23 +777,24 @@ public sealed class DirectMediaDownloader
                 aes.Padding = PaddingMode.PKCS7;
                 using var decryptor = aes.CreateDecryptor();
                 await using var crypto = new CryptoStream(progressStream, decryptor, CryptoStreamMode.Read);
-                if (!await SafeCopy.TryCopyAsync(crypto, output, copyLimit, ct))
+                var (copied, copiedBytes) = await CopyWithBudgetAsync(crypto, output, budget, ct);
+                if (!copied)
                     return SegmentDownload.Fail("Download size limit exceeded.");
+                bytesWritten = copiedBytes;
             }
             catch (CryptographicException ex)
             {
                 return SegmentDownload.Fail($"Failed to decrypt HLS segment: {ex.Message}");
             }
         }
-        else if (!await SafeCopy.TryCopyAsync(progressStream, output, copyLimit, ct))
+        else
         {
-            return SegmentDownload.Fail("Download size limit exceeded.");
+            var (copied, copiedBytes) = await CopyWithBudgetAsync(progressStream, output, budget, ct);
+            if (!copied)
+                return SegmentDownload.Fail("Download size limit exceeded.");
+            bytesWritten = copiedBytes;
         }
 
-        var bytesWritten = output.Position - before;
-        budget.Add(bytesWritten);
-        if (budget.Exceeded)
-            return SegmentDownload.Fail("Download size limit exceeded.");
         return new(bytesWritten, null);
     }
 
@@ -832,10 +823,39 @@ public sealed class DirectMediaDownloader
             response.Content.Headers.ContentLength,
             _ => { },
             options.StallTimeout);
-        var before = output.Position;
-        if (!await SafeCopy.TryCopyAsync(stream, output, budget.Enabled ? remaining : 0, ct))
-            return SegmentDownload.Fail("Download size limit exceeded.");
-        return SegmentDownload.Ok(output.Position - before);
+        var (copied, bytes) = await CopyWithBudgetAsync(stream, output, budget, ct);
+        return copied
+            ? SegmentDownload.Ok(bytes)
+            : SegmentDownload.Fail("Download size limit exceeded.");
+    }
+
+    /// <summary>
+    /// Copies while charging <paramref name="budget"/> atomically per chunk, so concurrent segment
+    /// downloads can never write more than the configured limit in total.
+    /// </summary>
+    private static async Task<(bool Success, long Bytes)> CopyWithBudgetAsync(Stream source, Stream destination,
+        DownloadBudget budget, CancellationToken ct)
+    {
+        const int bufferSize = 81920;
+        var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
+        long total = 0;
+        try
+        {
+            int read;
+            while ((read = await source.ReadAsync(buffer.AsMemory(0, bufferSize), ct)) > 0)
+            {
+                if (!budget.TryConsume(read))
+                    return (false, total);
+                await destination.WriteAsync(buffer.AsMemory(0, read), ct);
+                total += read;
+            }
+
+            return (true, total);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     private async Task<(string? Text, HttpStatusCode Status, string? Error)> FetchPlaylistTextAsync(
@@ -991,7 +1011,22 @@ public sealed class DirectMediaDownloader
         public long Remaining => limit <= 0 ? 0 : Math.Max(0, limit - Used);
         public bool Exceeded => limit > 0 && Used > limit;
 
-        public void Add(long bytes) => Interlocked.Add(ref _used, bytes);
+        public bool TryConsume(long bytes)
+        {
+            if (limit <= 0)
+            {
+                Interlocked.Add(ref _used, bytes);
+                return true;
+            }
+
+            while (true)
+            {
+                var current = Interlocked.Read(ref _used);
+                if (bytes > limit - current) return false;
+                if (Interlocked.CompareExchange(ref _used, current + bytes, current) == current)
+                    return true;
+            }
+        }
     }
 
     /// <summary>Replays already-consumed peek bytes before forwarding to the response stream.</summary>

@@ -633,6 +633,9 @@ internal sealed partial class NicoLiveSession : INicoSession
         if (audioFetch is null)
         {
             videoBytes = await videoFetch;
+            // The audio entry may be published just after the video entry for the same refresh.
+            if (_audioSegments.TryGetValue(sequence, out audioSeg))
+                audioBytes = await NicoHlsSession.FetchBytesAsync(_httpClient, audioSeg.Url, cookiesCopy, _cts.Token);
         }
         else
         {

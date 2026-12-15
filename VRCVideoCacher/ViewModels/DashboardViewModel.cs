@@ -68,9 +68,12 @@ public partial class DashboardViewModel : ViewModelBase
 
     private readonly Lock _cookieValidationGate = new();
     private Task? _cookieValidationTask;
-    private volatile bool _cookieValidationPending;
+    private bool _cookieValidationPending;
+    private bool _cookieValidationRunning;
     private Task? _verifyToolsTask;
     private bool _verifyToolsPending;
+    private bool _toolActivityApplying;
+    private bool _toolActivityPending;
     private int _cacheStatsScheduled;
 
     private static readonly Lazy<Task<bool>> HasAmdGpuTask = new(() => Task.Run(() => GpuCheck.HasAmdGpu));
@@ -364,33 +367,57 @@ public partial class DashboardViewModel : ViewModelBase
         if (active.SetEquals(_activeToolKeys))
             return;
 
-        Dispatcher.UIThread.Post(() => _ = ApplyToolActivityAsync(active));
+        Dispatcher.UIThread.Post(() => _ = ApplyToolActivityAsync());
     }
 
-    private async Task ApplyToolActivityAsync(HashSet<string> active)
+    private async Task ApplyToolActivityAsync()
     {
-        var previous = _activeToolKeys;
-        if (active.SetEquals(previous))
-            return;
-
-        _activeToolKeys = active;
-        foreach (var key in ToolKeys)
+        if (_toolActivityApplying)
         {
-            var isActive = active.Contains(key);
-            var wasActive = previous.Contains(key);
-            switch (isActive)
+            _toolActivityPending = true;
+            return;
+        }
+
+        _toolActivityApplying = true;
+        try
+        {
+            while (true)
             {
-                case true when !wasActive:
-                    MarkDownloading(key);
-                    if (key == ToolVerifier.DenoKey && SelectedJsRuntime() == JsRuntimeKind.Deno)
-                        MarkDownloading(ToolVerifier.JsRuntimeKey);
-                    break;
-                case false when wasActive:
-                    await VerifyOneAsync(key); // download finished -> re-verify just this tool
-                    if (key == ToolVerifier.DenoKey && SelectedJsRuntime() == JsRuntimeKind.Deno)
-                        await VerifyOneAsync(ToolVerifier.JsRuntimeKey);
+                _toolActivityPending = false;
+                // Snapshot on the UI thread so a burst that starts and stops while a callback was queued
+                // converges to the latest state instead of briefly applying a stale snapshot.
+                var active = StatusService.ActiveKeys();
+                var previous = _activeToolKeys;
+                if (!active.SetEquals(previous))
+                {
+                    _activeToolKeys = active;
+                    foreach (var key in ToolKeys)
+                    {
+                        var isActive = active.Contains(key);
+                        var wasActive = previous.Contains(key);
+                        switch (isActive)
+                        {
+                            case true when !wasActive:
+                                MarkDownloading(key);
+                                if (key == ToolVerifier.DenoKey && SelectedJsRuntime() == JsRuntimeKind.Deno)
+                                    MarkDownloading(ToolVerifier.JsRuntimeKey);
+                                break;
+                            case false when wasActive:
+                                await VerifyOneAsync(key); // download finished -> re-verify just this tool
+                                if (key == ToolVerifier.DenoKey && SelectedJsRuntime() == JsRuntimeKind.Deno)
+                                    await VerifyOneAsync(ToolVerifier.JsRuntimeKey);
+                                break;
+                        }
+                    }
+                }
+
+                if (!_toolActivityPending && StatusService.ActiveKeys().SetEquals(_activeToolKeys))
                     break;
             }
+        }
+        finally
+        {
+            _toolActivityApplying = false;
         }
     }
 
@@ -494,12 +521,14 @@ public partial class DashboardViewModel : ViewModelBase
     {
         lock (_cookieValidationGate)
         {
-            if (_cookieValidationTask is { IsCompleted: false })
+            if (_cookieValidationRunning)
             {
                 _cookieValidationPending = true;
-                return _cookieValidationTask;
+                return _cookieValidationTask!;
             }
 
+            _cookieValidationRunning = true;
+            _cookieValidationPending = true;
             _cookieValidationTask = RunValidateCookiesLoopAsync();
             return _cookieValidationTask;
         }
@@ -507,11 +536,34 @@ public partial class DashboardViewModel : ViewModelBase
 
     private async Task RunValidateCookiesLoopAsync()
     {
-        do
+        try
         {
-            _cookieValidationPending = false;
-            await ValidateCookiesCoreAsync().ConfigureAwait(false);
-        } while (_cookieValidationPending);
+            while (true)
+            {
+                lock (_cookieValidationGate)
+                {
+                    if (!_cookieValidationPending)
+                    {
+                        _cookieValidationRunning = false;
+                        return;
+                    }
+
+                    _cookieValidationPending = false;
+                }
+
+                await ValidateCookiesCoreAsync().ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            lock (_cookieValidationGate)
+            {
+                _cookieValidationRunning = false;
+                _cookieValidationPending = false;
+            }
+
+            throw;
+        }
     }
 
     private async Task ValidateCookiesCoreAsync()

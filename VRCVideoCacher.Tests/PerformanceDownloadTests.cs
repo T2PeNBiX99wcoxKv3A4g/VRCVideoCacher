@@ -137,6 +137,65 @@ public class PerformanceDownloadTests
     }
 
     [Fact]
+    public async Task VodHlsConcurrentDownloadStopsReadingAtSharedMaxBytes()
+    {
+        var totalRead = 0;
+        var handler = new FakeHandler((request, _) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/vod.m3u8")
+                return Text("""
+                    #EXTM3U
+                    #EXTINF:1.0,
+                    one.ts
+                    #EXTINF:1.0,
+                    two.ts
+                    #EXTINF:1.0,
+                    three.ts
+                    #EXTINF:1.0,
+                    four.ts
+                    #EXT-X-ENDLIST
+                    """);
+            if (path is "/one.ts" or "/two.ts" or "/three.ts" or "/four.ts")
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(new ByteCountingStream(new byte[64], n => Interlocked.Add(ref totalRead, n)))
+                };
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using var dir = new TempDir();
+        var output = Path.Join(dir.FullName, "too-big.ts");
+        var result = await new DirectMediaDownloader(new HttpClient(handler), "missing-ffmpeg")
+            .DownloadAsync([new("https://example.com/vod.m3u8")], output, new() { Remux = false, MaxBytes = 200 });
+
+        Assert.False(result.Success);
+        Assert.Contains("size limit", result.Error, StringComparison.OrdinalIgnoreCase);
+        // The playlist fits, so the segments hit the shared 200-byte budget. Each of the 4 workers may
+        // read at most one extra byte to discover the limit, instead of streaming its own 200 bytes.
+        Assert.InRange(Volatile.Read(ref totalRead), 201, 204);
+        Assert.Empty(Directory.GetFileSystemEntries(dir.FullName));
+    }
+
+    [Fact]
+    public void SelectBestVariantStillAppliesHeightFilterAfterCodecFallback()
+    {
+        HlsVariant[] variants =
+        [
+            new(new("https://example.com/av1-4k.m3u8"), 500, "av01", 2160),
+            new(new("https://example.com/vp9-1080.m3u8"), 300, "vp09", 1080),
+            new(new("https://example.com/av1-720.m3u8"), 400, "av01", 720)
+        ];
+
+        Assert.Equal("https://example.com/av1-720.m3u8",
+            DirectHlsPlaylist.SelectBestVariant(variants, maxHeight: 1080, allowAv1: false, allowVp9: false)!
+                .Uri.AbsoluteUri);
+        Assert.Equal("https://example.com/av1-4k.m3u8",
+            DirectHlsPlaylist.SelectBestVariant(variants, maxHeight: 500, allowAv1: false, allowVp9: false)!
+                .Uri.AbsoluteUri);
+    }
+
+    [Fact]
     public void ParsesPlaylistWithCrlfBomAndTieBreaksLikeBefore()
     {
         byte[] bomPlaylist = [0xEF, 0xBB, 0xBF, (byte)' ', (byte)'\r', (byte)'\n', .. "#EXTM3U"u8];
@@ -342,6 +401,34 @@ public class PerformanceDownloadTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
             CancellationToken cancellationToken) =>
             handler(request, cancellationToken);
+    }
+
+    private sealed class ByteCountingStream(byte[] data, Action<int> onRead) : Stream
+    {
+        private int _position;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Yield();
+            if (_position >= data.Length || buffer.Length == 0)
+                return 0;
+            buffer.Span[0] = data[_position++];
+            onRead(1);
+            return 1;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => data.Length;
+        public override long Position { get => _position; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private sealed class ScriptedReadStream(byte[] data) : Stream

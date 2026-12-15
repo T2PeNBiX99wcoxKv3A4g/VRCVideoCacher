@@ -176,13 +176,24 @@ public static class DirectHlsPlaylist
         if (variants.Count == 0) return null;
 
         var hasCodecAllowed = false;
+        foreach (var variant in variants)
+            if (IsCodecAllowed(variant.Codecs, allowAv1, allowVp9))
+            {
+                hasCodecAllowed = true;
+                break;
+            }
+
+        // When no variant passes the codec filter, fall back to all variants — and still apply the
+        // height filter to that widened set, matching the original two-stage selection.
         var hasHeightAllowed = false;
         foreach (var variant in variants)
         {
-            if (!IsCodecAllowed(variant.Codecs, allowAv1, allowVp9)) continue;
-            hasCodecAllowed = true;
+            if (hasCodecAllowed && !IsCodecAllowed(variant.Codecs, allowAv1, allowVp9)) continue;
             if (maxHeight is not { } max || variant.Height is not { } height || height <= max)
+            {
                 hasHeightAllowed = true;
+                break;
+            }
         }
 
         HlsVariant? best = null;
