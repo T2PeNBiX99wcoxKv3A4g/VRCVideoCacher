@@ -1,6 +1,5 @@
 using System.Text.RegularExpressions;
 using VRCVideoCacher.Models;
-using VRCVideoCacher.Services.Sabr;
 
 namespace VRCVideoCacher.YTDL.SiteHandlers.Sites;
 
@@ -8,13 +7,6 @@ public partial class YouTubeHandler : Handler<YouTubeHandler>
 {
     private static readonly string[] Hosts =
         ["youtube.com", "youtu.be", "www.youtube.com", "m.youtube.com", "music.youtube.com"];
-
-    private static int MaxHeight => Math.Min(ConfigManager.Instance.Config.YouTubeMaxResolution, 1080);
-    private static int PotatoMaxHeight => Math.Clamp(ConfigManager.Instance.Config.YouTubeMaxResolution, 360, 1080);
-    private static string AVProFormat => $"(mp4/best)[height<=?{MaxHeight}][height>=?64][width>=?64]";
-
-    private static string UnityPlayerFormat =>
-        $"(mp4/best)[vcodec!^=av01][vcodec!^=vp09][vcodec!^=vp9][height<=?{PotatoMaxHeight}][height>=?64][width>=?64][protocol^=http]";
 
     public override bool CanHandle(Uri uri) => Hosts.Contains(uri.Host);
 
@@ -45,52 +37,6 @@ public partial class YouTubeHandler : Handler<YouTubeHandler>
             UrlType = UrlType.YouTube,
             DownloadFormat = avPro ? DownloadFormat.MKV : DownloadFormat.MP4
         });
-    }
-
-    public override List<string> GetYtdlpArguments(Uri uri, bool avPro)
-    {
-        var args = new List<string>();
-
-        if (avPro)
-        {
-            // Using the web_embedded client gets us the muxed m3u8's that aren't normally available otherwise.
-            // These are the only streams that are compatible with AVPro currently due to WMF being unmaintained garbage.
-            //
-            // We leave the default yt-dlp clients in place for videos that aren't embeddable to at least get the 360p legacy format 18
-            // "default" unfortunately cannot be replaced with the web client otherwise this will always fail if the video isn't embeddable.
-            args.Add("--extractor-args=\"youtube:player_client=default,web_embedded\"");
-            // Skip the tab auth check as well, so channels that require sign-in still resolve on this path.
-            args.Add("--extractor-args=\"youtubetab:skip=authcheck\"");
-
-            // Unsure as to whether YouTube has or will ever offer merged formats with anything other than H.264
-            // but we should respect these options anyways.
-            var formatFilters = "";
-            if (!ConfigManager.Instance.Config.YtdlpAllowAV1)
-                formatFilters += "[vcodec!^=av01]";
-
-            if (!ConfigManager.Instance.Config.AllowVP9)
-                formatFilters += "[vcodec!~='(vp9|vp09)']";
-
-            // AVPro
-            var lang = ConfigManager.Instance.Config.YtdlpDubLanguage;
-            // If dub language is set, attempt to fetch, else use defaults.
-            var format = !string.IsNullOrEmpty(lang)
-                ? $"({AVProFormat}[language={lang}]/{AVProFormat})"
-                : AVProFormat;
-            args.Add($"-f \"{format}{formatFilters}\"");
-        }
-        else
-            // Unity Player (Potato mode)
-            args.Add($"-f \"{UnityPlayerFormat}\"");
-
-        // Send a GVS PO token on the legacy path too, exactly as SABR does: YouTube increasingly
-        // bot-checks token-less extractions, and this is what stops it. Non-Premium only (Premium needs
-        // none — SabrExtractor.AccountIsPremium), and only when the provider is actually up so we never
-        // stall or fail the legacy path on a provider that is disabled or still coming online.
-        if (!SabrExtractor.AccountIsPremium && BgUtilPotProvider.IsReady)
-            args.AddRange(BgUtilPotProvider.ExtractorArgs);
-
-        return args;
     }
 
     [GeneratedRegex(

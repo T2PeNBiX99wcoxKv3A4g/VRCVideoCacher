@@ -53,9 +53,8 @@ public class ThirdPartyYTResolver : Handler<ThirdPartyYTResolver>
                     break;
 
                 // Resolve relative redirects against the current URL.
-                // SECURITY: the Location header is attacker-controlled. Use AbsoluteUri (the escaped form),
-                // never ToString(), which hands back literal quotes/spaces that can break out of the yt-dlp
-                // command line (reported RCE: Location: https://x@evil/v.mp4" --exec "cmd /c ...).
+                // SECURITY: the Location header is attacker-controlled. Canonicalise and validate it before
+                // following so unsafe schemes, userinfo or malformed targets are never handed downstream.
                 Uri resolved;
                 try
                 {

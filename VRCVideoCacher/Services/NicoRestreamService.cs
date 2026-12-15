@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -8,6 +7,7 @@ using JetBrains.Annotations;
 using Serilog;
 using VRCVideoCacher.Extensions;
 using VRCVideoCacher.Models;
+using VRCVideoCacher.Services.Native;
 using VRCVideoCacher.Services.Nico;
 using VRCVideoCacher.Utils;
 using VRCVideoCacher.YTDL;
@@ -168,46 +168,39 @@ public static partial class NicoRestreamService
 
         return await TempDownloadsInFlight.GetOrAdd(videoId, key => Task.Run<string?>(async () =>
         {
+            var tempDir = new TempDir();
+            var keepTempDir = false;
             try
             {
-                var tempDir = new TempDir();
                 var tempDownloadPath = Path.Join(tempDir.FullName, $"{key}.mp4");
-
-                // SECURITY: never interpolate the URL raw — see ProcessArgs.
-                if (!ProcessArgs.TryUrlArg(videoInfo.VideoUrl, out var urlArg))
+                if (!ProcessArgs.TryCanonicalizeUrl(videoInfo.VideoUrl, out _))
                 {
-                    tempDir.TryDispose();
                     Log.Warning("Refusing to download temporary NicoNico video with unsafe URL: {Url}",
                         videoInfo.VideoUrl);
                     return null;
                 }
 
-                using var process = new Process();
-                process.StartInfo = new()
+                using var activity = StatusService.Begin(StatusCategory.Downloading,
+                    $"Downloading NicoNico {key}");
+                using var cts = new CancellationTokenSource(timeout);
+                var resolver = new NativeMediaResolver(cookies: Program.Cookies);
+                var media = await resolver.ResolveAsync(videoInfo, avPro: false, ct: cts.Token);
+                if (media == null || media.Sources.Count == 0)
                 {
-                    FileName = YtdlManager.Instance.YtdlPath,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardErrorEncoding = Encoding.UTF8,
-                    Arguments = $"-q -o \"{tempDownloadPath}\" --remux-video mp4 {urlArg}"
+                    Log.Warning("Failed to download temporary NicoNico: {VideoId} (no media resolved)", key);
+                    return null;
+                }
+
+                var downloader = new DirectMediaDownloader(HttpUtil.DownloadClient, YtdlManager.Instance.FfmpegPath);
+                var options = DownloadOptions.FromConfig(DownloadFormat.MP4) with
+                {
+                    Remux = true
                 };
-
-                process.Start();
-                var error = await ChildProcessTracker.Instance.Tracking(process, async result =>
+                var result = await downloader.DownloadAsync(media.Sources, tempDownloadPath, options,
+                    new ActivityProgress(activity), cts.Token);
+                if (!result.Success || !File.Exists(tempDownloadPath))
                 {
-                    if (result == ChildProcessTracker.TrackResult.Terminating) return null;
-                    await process.WaitForExitAsync();
-                    return (await process.StandardError.ReadToEndAsync()).Trim();
-                });
-
-                if (process.ExitCode != 0 || !File.Exists(tempDownloadPath))
-                {
-                    tempDir.TryDispose();
-                    Log.Warning("Failed to download temporary NicoNico: {ExitCode} {VideoId} {Error}", process.ExitCode,
-                        key, error);
+                    Log.Warning("Failed to download temporary NicoNico: {VideoId} {Error}", key, result.Error);
                     return null;
                 }
 
@@ -215,12 +208,25 @@ public static partial class NicoRestreamService
                     old.TempDir.TryDispose();
 
                 TempFiles[key] = (tempDir, tempDownloadPath);
+                keepTempDir = true;
 
                 var url = $"{ConfigManager.Instance.Config.YtdlpWebServerUrl.TrimEnd('/')}/nico/temp/{key}.mp4";
                 return url;
             }
+            catch (OperationCanceledException)
+            {
+                Log.Warning("Temporary NicoNico download timed out: {VideoId}", key);
+                return null;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Log.Error(ex, "Failed to download temporary NicoNico: {VideoId}", key);
+                return null;
+            }
             finally
             {
+                if (!keepTempDir)
+                    tempDir.TryDispose();
                 TempDownloadsInFlight.TryRemove(key, out _);
             }
         }));
@@ -322,4 +328,9 @@ public static partial class NicoRestreamService
 
     [GeneratedRegex(@"bytes=(\d+)-(\d*)")]
     private static partial Regex RangeHeaderRegex();
+
+    private sealed class ActivityProgress(StatusActivity activity) : IProgress<double>
+    {
+        public void Report(double value) => activity.Report(value);
+    }
 }

@@ -1,11 +1,12 @@
-using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using JetBrains.Annotations;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using VRCVideoCacher.Database;
 using VRCVideoCacher.Models;
 using VRCVideoCacher.Services;
+using VRCVideoCacher.Services.Native;
 using VRCVideoCacher.Services.Sabr;
 using VRCVideoCacher.Services.YouTube;
 using VRCVideoCacher.Utils;
@@ -25,55 +26,6 @@ public partial class VideoId
             .Replace("/", "")
             .Replace("+", "")
             .Replace("=", "");
-
-    private static Process GetYtdlpProcess()
-    {
-        var process = new Process
-        {
-            StartInfo =
-            {
-                FileName = YtdlManager.Instance.YtdlPath,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8
-            }
-        };
-
-        return process;
-    }
-
-    private async Task<(string Output, string Error, int ExitCode)> RunYtdlpAsync(List<string> args, string url)
-    {
-        // SECURITY: the URL may come from a remote redirect. Never interpolate it raw — a '"' in it would
-        // close the quoting and let it append its own options (e.g. --exec, i.e. code execution).
-        if (!ProcessArgs.TryUrlArg(url, out var urlArg))
-        {
-            Log.Warning("Refusing to pass unsafe URL to yt-dlp: {URL}", url);
-            return (string.Empty, "Refused unsafe URL.", -1);
-        }
-
-        using var ytdlpProcess = GetYtdlpProcess();
-        ytdlpProcess.StartInfo.Arguments = YtdlManager.Instance.GenerateYtdlArgs(args, urlArg);
-
-        // yt-dlp rewrites the cookie jar on exit; overlapping it with the download queue corrupts the
-        // session and gets us bot-checked. See YtdlCookieJar.
-        await using var cookieJar = await YtdlCookieJar.AcquireIfNeededAsync();
-
-        Log.Information("Starting yt-dlp with args: {Args:l}", ytdlpProcess.StartInfo.Arguments);
-        ytdlpProcess.Start();
-        using var processTracker = ChildProcessTracker.Instance.Tracking(ytdlpProcess);
-        if (processTracker.TrackResult == ChildProcessTracker.TrackResult.Terminating) return ("", "", 0);
-        var outputTask = ytdlpProcess.StandardOutput.ReadToEndAsync();
-        var errorTask = ytdlpProcess.StandardError.ReadToEndAsync();
-        var output = await outputTask;
-        var error = await errorTask;
-        await ytdlpProcess.WaitForExitAsync();
-        Log.Information("Finished yt-dlp");
-        return (output.Trim(), error.Trim(), ytdlpProcess.ExitCode);
-    }
 
     [PublicAPI]
     public async Task<VideoInfo?> GetVideoId(string url, bool avPro)
@@ -168,32 +120,66 @@ public partial class VideoId
             }
         }
 
-        var args = new List<string>();
-        // Only accept a plain language tag: it is embedded inside a quoted -f argument.
-        if (ProcessArgs.IsSafeToken(ConfigManager.Instance.Config.YtdlpDubLanguage))
-            args.Add($"-f \"[language={ConfigManager.Instance.Config.YtdlpDubLanguage}]\"");
-        args.Add("--flat-playlist");
-        args.Add("-i");
-        args.Add("-J"); // --dump-single-json
-        args.Add("-s");
-        args.Add("--impersonate=\"safari\"");
-        args.Add("--extractor-args=\"youtube:player_client=web;youtubetab:skip=authcheck\"");
-
-        var (output, error, exitCode) = await RunYtdlpAsync(args, url);
-        // ReSharper disable once InvertIf
-        if (exitCode != 0)
+        try
         {
-            // Remember a gone video so the next request short-circuits before touching YouTube.
-            if (videoInfo.UrlType == UrlType.YouTube && UnavailableVideoCache.IsUnavailabilityError(error))
-                UnavailableVideoCache.Mark(videoInfo.VideoId);
-            else if (error.Contains("Sign in to confirm you’re not a bot")) // Exact Text, do not modify.
-                Log.Error("Fix this error by running cookie setup.");
+            var resolver = new NativeMediaResolver(cookies: Program.Cookies);
+            var media = await resolver.ResolveAsync(videoInfo);
+            if (media == null)
+            {
+                Log.Warning("Failed to resolve media info: {Url}", url);
+                return string.Empty;
+            }
 
+            return BuildResoniteJson(videoInfo, media).ToString(Formatting.None);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.Warning(ex, "Failed to resolve media info: {Url}", url);
             return string.Empty;
         }
-
-        return output;
     }
+
+    private static JObject BuildResoniteJson(VideoInfo videoInfo, ResolvedMedia media)
+    {
+        var root = new JObject
+        {
+            ["id"] = media.Id,
+            ["title"] = media.Title,
+            ["author"] = ToToken(media.Author),
+            ["author_name"] = ToToken(media.Author),
+            ["duration"] = ToToken(media.Duration),
+            ["is_live"] = media.IsLive,
+            ["webpage_url"] = videoInfo.VideoUrl,
+            ["url"] = media.DirectUrl ?? string.Empty,
+            ["extractor"] = ExtractName(videoInfo.UrlType),
+            ["extractor_key"] = ExtractName(videoInfo.UrlType),
+            ["formats"] = new JArray(media.Formats.Select(format => new JObject
+            {
+                ["format_id"] = format.FormatId,
+                ["url"] = format.Url,
+                ["ext"] = format.Ext,
+                ["protocol"] = format.Protocol,
+                ["vcodec"] = ToToken(format.VCodec),
+                ["acodec"] = ToToken(format.ACodec),
+                ["height"] = ToToken(format.Height),
+                ["width"] = ToToken(format.Width),
+                ["resolution"] = ToToken(format.Resolution),
+                ["tbr"] = ToToken(format.Tbr)
+            }))
+        };
+        return root;
+    }
+
+    private static JToken ToToken(object? value) => value is null ? JValue.CreateNull() : JToken.FromObject(value);
+
+    private static string ExtractName(UrlType urlType) => urlType switch
+    {
+        UrlType.PyPyDance => "pypy",
+        UrlType.VRDancing => "vrdancing",
+        UrlType.NicoVideo => "niconico",
+        UrlType.YouTube => "youtube",
+        _ => "generic"
+    };
 
     [PublicAPI]
     public async Task<Tuple<string, bool>> GetUrl(VideoInfo videoInfo, bool avPro)
@@ -255,27 +241,28 @@ public partial class VideoId
         }
 
         var uri = ToUri(url);
-        var handler = uri != null ? SiteHandlerRegistry.Resolve(uri) : null;
-        var args = handler?.GetYtdlpArguments(uri!, avPro) ?? [];
-        args.Add("--get-url");
+        if (uri == null)
+            return new("Invalid URL.", false);
 
-        var (output, error, exitCode) = await RunYtdlpAsync(args, url);
-
-        if (exitCode == 0) // success
-            return new(output, true);
-
-        if (error.Contains("Sign in to confirm you’re not a bot")) // Exact Text, do not modify.
-            Log.Error("Fix this error by running cookie setup.");
-
-        // ReSharper disable once InvertIf
-        if (error.Contains(
-                "Requested format is not available. Use --list-formats for a list of available formats") && avPro)
+        try
         {
-            Log.Warning("AVPro format request failed, retrying with the Unity Player format.");
-            // ReSharper disable once TailRecursiveCall
+            var resolver = new NativeMediaResolver(cookies: Program.Cookies);
+            var media = await resolver.ResolveAsync(videoInfo, avPro);
+            if (media?.DirectUrl is { Length: > 0 } directUrl)
+                return new(directUrl, true);
+
+            if (!avPro)
+                return new($"No playable media found for URL: {url}", false);
+
+            Log.Warning("AVPro media resolution failed, retrying with the Unity Player format.");
             return await GetUrl(videoInfo, false);
         }
-
-        return new(error, false);
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.Warning(ex, "Failed to resolve stream URL: {Url}", url);
+            if (avPro)
+                return await GetUrl(videoInfo, false);
+            return new(ex.Message, false);
+        }
     }
 }
