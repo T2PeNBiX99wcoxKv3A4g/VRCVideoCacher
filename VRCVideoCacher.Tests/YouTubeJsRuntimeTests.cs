@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Runtime.InteropServices;
 using Newtonsoft.Json.Linq;
 using VRCVideoCacher.Services.JsRuntime;
 using VRCVideoCacher.Services.YouTube;
@@ -135,6 +136,87 @@ public class YouTubeJsRuntimeTests
         Assert.Equal(JsRuntimeKind.Embedded, JsRuntimeLocator.ParseKind("jint"));
         Assert.Equal(JsRuntimeKind.Embedded, JsRuntimeLocator.ParseKind("embedded"));
         Assert.Null(JsRuntimeLocator.ParseKind("unknown"));
+    }
+
+    [Fact]
+    public async Task ManagedPathsWinOverPathAndFallbackUsesManagedRuntime()
+    {
+        using var folder = new TempFolder();
+        var missingDeno = Path.Combine(folder.Path, "missing-deno");
+        var managedNode = await folder.WriteFileAsync(Path.Join("utils", ExeName("node")), "x");
+        var managedBun = await folder.WriteFileAsync(Path.Join("utils", ExeName("bun")), "x");
+        var bin = Path.Combine(folder.Path, "bin");
+        Directory.CreateDirectory(bin);
+        await folder.WriteFileAsync(Path.Join("bin", ExeName("node")), "x");
+        await folder.WriteFileAsync(Path.Join("bin", ExeName("bun")), "x");
+
+        var node = await JsRuntimeLocator.FindAsync(new()
+        {
+            Preferred = JsRuntimeKind.Node,
+            BundledDenoPath = missingDeno,
+            ManagedNodePath = managedNode,
+            ManagedBunPath = managedBun,
+            PathDirectories = [bin]
+        });
+        Assert.Equal(JsRuntimeKind.Node, node?.Kind);
+        Assert.Equal(managedNode, node?.Path);
+
+        var discovered = await JsRuntimeLocator.FindAsync(new()
+        {
+            BundledDenoPath = missingDeno,
+            ManagedNodePath = managedNode,
+            ManagedBunPath = managedBun,
+            PathDirectories = [bin]
+        });
+        Assert.Equal(JsRuntimeKind.Node, discovered?.Kind);
+        Assert.Equal(managedNode, discovered?.Path);
+
+        var fallbackToBun = await JsRuntimeLocator.FindAsync(new()
+        {
+            Preferred = JsRuntimeKind.Node,
+            BundledDenoPath = missingDeno,
+            ManagedNodePath = Path.Combine(folder.Path, "missing-node"),
+            ManagedBunPath = managedBun,
+            PathDirectories = [Path.Combine(folder.Path, "empty")]
+        });
+        Assert.Equal(JsRuntimeKind.Bun, fallbackToBun?.Kind);
+        Assert.Equal(managedBun, fallbackToBun?.Path);
+    }
+
+    [Fact]
+    public void SelectsLatestLtsNodeVersionAndBuildsAssetUrls()
+    {
+        var json = """
+                   [
+                     { "version": "v24.1.0", "lts": false },
+                     { "version": "v22.11.0", "lts": "Jod" },
+                     { "version": "v20.18.0", "lts": "Iron" }
+                   ]
+                   """;
+        Assert.Equal("v22.11.0", JsRuntimeAssets.SelectLatestNodeVersion(json));
+
+        var noLts = """[{ "version": "v24.1.0", "lts": false }, { "version": "v23.0.0", "lts": false }]""";
+        Assert.Equal("v24.1.0", JsRuntimeAssets.SelectLatestNodeVersion(noLts));
+        Assert.Null(JsRuntimeAssets.SelectLatestNodeVersion("not json"));
+
+        Assert.Equal("node-v22.11.0-win-x64.zip",
+            JsRuntimeAssets.NodeAssetName("v22.11.0", true, Architecture.X64));
+        Assert.Equal("node-v22.11.0-linux-arm64.tar.xz",
+            JsRuntimeAssets.NodeAssetName("22.11.0", false, Architecture.Arm64));
+        Assert.Null(JsRuntimeAssets.NodeAssetName("v22.11.0", true, Architecture.X86));
+        Assert.Equal("https://nodejs.org/dist/v22.11.0/node-v22.11.0-win-x64.zip",
+            JsRuntimeAssets.NodeDownloadUrl("22.11.0", "node-v22.11.0-win-x64.zip"));
+
+        Assert.Equal("bun-windows-x64.zip", JsRuntimeAssets.BunAssetName(true, Architecture.X64));
+        Assert.Equal("bun-linux-arm64.zip", JsRuntimeAssets.BunAssetName(false, Architecture.Arm64));
+        Assert.Null(JsRuntimeAssets.BunAssetName(false, Architecture.X86));
+        Assert.Equal("https://github.com/oven-sh/bun/releases/latest/download/bun-linux-x64.zip",
+            JsRuntimeAssets.BunDownloadUrl("bun-linux-x64.zip"));
+
+        Assert.Equal(JsRuntimeKind.Node, JsRuntimeLocator.ConfiguredKind(null));
+        Assert.Equal(JsRuntimeKind.Node, JsRuntimeLocator.ConfiguredKind("unknown"));
+        Assert.Equal(JsRuntimeKind.Bun, JsRuntimeLocator.ConfiguredKind(" bun "));
+        Assert.Equal(JsRuntimeKind.Embedded, JsRuntimeLocator.ConfiguredKind("jint"));
     }
 
     [Fact]

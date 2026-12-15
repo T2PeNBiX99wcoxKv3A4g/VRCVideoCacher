@@ -17,7 +17,8 @@ public enum ToolState
 /// line (version when healthy, a short reason otherwise). Icon and colour follow the state.</summary>
 public partial class ToolStatusItem : ObservableObject
 {
-    public string Name { get; }
+    [ObservableProperty]
+    public partial string Name { get; set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IconKind))]

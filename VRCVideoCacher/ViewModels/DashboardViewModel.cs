@@ -8,6 +8,7 @@ using CommunityToolkit.Mvvm.Input;
 using Jeek.Avalonia.Localization;
 using VRCVideoCacher.Models;
 using VRCVideoCacher.Services;
+using VRCVideoCacher.Services.JsRuntime;
 using VRCVideoCacher.Utils;
 using VRCVideoCacher.Views;
 using VRCVideoCacher.YTDL;
@@ -50,7 +51,8 @@ public partial class DashboardViewModel : ViewModelBase
 
     // Required-tools verification (present AND functioning).
     private readonly ToolStatusItem _ffmpegTool = new("FFmpeg");
-    private readonly ToolStatusItem _denoTool = new("Deno");
+    private readonly ToolStatusItem _jsRuntimeTool = new(Localizer.Get("JsRuntimeTool"));
+    private readonly ToolStatusItem _denoTool = new("Deno (PO Token)");
     private readonly ToolStatusItem _potTool = new("PO Token Provider");
     private readonly ToolStatusItem _opusTool = new("Opus-in-MP4 Codec");
     private readonly ToolStatusItem _vp9Tool = new("VP9 Codec");
@@ -58,7 +60,7 @@ public partial class DashboardViewModel : ViewModelBase
     public ObservableCollection<ToolStatusItem> Tools { get; }
 
     private static readonly string[] ToolKeys =
-        [ToolVerifier.FfmpegKey, ToolVerifier.DenoKey, ToolVerifier.PotProviderKey];
+        [ToolVerifier.FfmpegKey, ToolVerifier.JsRuntimeKey, ToolVerifier.DenoKey, ToolVerifier.PotProviderKey];
 
     // Which of the above are currently downloading/provisioning (from StatusService). Only touched on the UI thread.
     private HashSet<string> _activeToolKeys = [];
@@ -69,7 +71,7 @@ public partial class DashboardViewModel : ViewModelBase
         MaxCacheSize = ConfigManager.Instance.Config.CacheMaxSizeInGb;
         HostState = ElevatorManager.Instance.HasHostsLine;
 
-        Tools = [_ffmpegTool, _denoTool, _potTool, _opusTool, _vp9Tool];
+        Tools = [_ffmpegTool, _jsRuntimeTool, _denoTool, _potTool, _opusTool, _vp9Tool];
 
         // Initial data load
         RefreshData();
@@ -102,9 +104,13 @@ public partial class DashboardViewModel : ViewModelBase
         if (VideoDownloader.Instance.GetCurrentDownload() == null)
             CurrentDownloadText = Localizer.Get("None");
 
-        // The codec rows carry localized detail/hint text, so re-derive them for the new language.
+        // Rows with localized names/detail/hint text need re-deriving for the new language.
         Dispatcher.UIThread.Post(() =>
         {
+            _jsRuntimeTool.Name = Localizer.Get("JsRuntimeTool");
+            _ = VerifyOneAsync(ToolVerifier.JsRuntimeKey);
+            _ = VerifyOneAsync(ToolVerifier.DenoKey);
+            _ = VerifyOneAsync(ToolVerifier.PotProviderKey);
             _ = VerifyOpusCodecAsync();
             _ = VerifyVp9CodecAsync();
         });
@@ -166,7 +172,7 @@ public partial class DashboardViewModel : ViewModelBase
             MaxCacheSize = ConfigManager.Instance.Config.CacheMaxSizeInGb;
         });
         _ = ValidateCookiesAsync();
-        Dispatcher.UIThread.Post(() => _ = VerifyVp9CodecAsync());
+        Dispatcher.UIThread.Post(() => _ = VerifyTools());
     }
 
     [RelayCommand]
@@ -196,11 +202,37 @@ public partial class DashboardViewModel : ViewModelBase
         // A tool that is mid-download shows as "downloading" and is NOT run now (its exe is being rewritten
         // and may be locked); the completion handler verifies it once the download ends.
         await VerifyOrMark(ToolVerifier.FfmpegKey, active);
-        await VerifyOrMark(ToolVerifier.DenoKey, active);
-        await VerifyOrMark(ToolVerifier.PotProviderKey, active);
+        var runtimeDownloading = active.Contains(ToolVerifier.JsRuntimeKey) ||
+                                 SelectedJsRuntime() == JsRuntimeKind.Deno && active.Contains(ToolVerifier.DenoKey);
+        if (runtimeDownloading)
+            MarkDownloading(ToolVerifier.JsRuntimeKey);
+        else
+            await VerifyOneAsync(ToolVerifier.JsRuntimeKey);
+        if (SabrToolsApplicable())
+        {
+            await VerifyOrMark(ToolVerifier.DenoKey, active);
+            await VerifyOrMark(ToolVerifier.PotProviderKey, active);
+        }
+        else
+        {
+            MarkSabrDisabled(_denoTool);
+            MarkSabrDisabled(_potTool);
+        }
 
         await VerifyOpusCodecAsync();
         await VerifyVp9CodecAsync();
+    }
+
+    private static JsRuntimeKind SelectedJsRuntime() =>
+        JsRuntimeLocator.ConfiguredKind(ConfigManager.Instance.Config.JsRuntime);
+
+    private static bool SabrToolsApplicable() =>
+        ConfigManager.Instance.Config.SabrRestreamEnabled || SelectedJsRuntime() == JsRuntimeKind.Deno;
+
+    private static void MarkSabrDisabled(ToolStatusItem tool)
+    {
+        tool.State = ToolState.NotApplicable;
+        tool.Detail = Localizer.Get("SabrDisabledTool");
     }
 
     /// <summary>Re-verifies a single tool row, or marks it "downloading" if its download is in flight.</summary>
@@ -222,12 +254,44 @@ public partial class DashboardViewModel : ViewModelBase
             case ToolVerifier.FfmpegKey:
                 Apply(_ffmpegTool, await ToolVerifier.VerifyFfmpegAsync());
                 break;
+            case ToolVerifier.JsRuntimeKey:
+                ApplyJsRuntime(await ToolVerifier.VerifyJsRuntimeAsync());
+                break;
             case ToolVerifier.DenoKey:
-                Apply(_denoTool, await ToolVerifier.VerifyDenoAsync());
+                if (!SabrToolsApplicable())
+                    MarkSabrDisabled(_denoTool);
+                else
+                    Apply(_denoTool, await ToolVerifier.VerifyDenoAsync());
                 break;
             case ToolVerifier.PotProviderKey:
                 // Required whenever YouTube PO token checks run, including SABR web playback.
-                Apply(_potTool, await ToolVerifier.VerifyPotProviderAsync());
+                if (!SabrToolsApplicable())
+                    MarkSabrDisabled(_potTool);
+                else
+                    Apply(_potTool, await ToolVerifier.VerifyPotProviderAsync());
+                break;
+        }
+    }
+
+    private void ApplyJsRuntime(JsRuntimeCheck check)
+    {
+        switch (check.State)
+        {
+            case JsRuntimeCheckState.Ok:
+                _jsRuntimeTool.State = ToolState.Ok;
+                _jsRuntimeTool.Detail = check.Detail;
+                break;
+            case JsRuntimeCheckState.Fallback:
+                _jsRuntimeTool.State = ToolState.Warning;
+                _jsRuntimeTool.Detail = check.Detail;
+                break;
+            case JsRuntimeCheckState.Embedded:
+                _jsRuntimeTool.State = ToolState.NotApplicable;
+                _jsRuntimeTool.Detail = check.Detail;
+                break;
+            default:
+                _jsRuntimeTool.State = ToolState.Failed;
+                _jsRuntimeTool.Detail = Localizer.Get("ToolNotWorking");
                 break;
         }
     }
@@ -247,6 +311,7 @@ public partial class DashboardViewModel : ViewModelBase
     private ToolStatusItem? ToolForKey(string key) => key switch
     {
         ToolVerifier.FfmpegKey => _ffmpegTool,
+        ToolVerifier.JsRuntimeKey => _jsRuntimeTool,
         ToolVerifier.DenoKey => _denoTool,
         ToolVerifier.PotProviderKey => _potTool,
         _ => null
@@ -269,9 +334,13 @@ public partial class DashboardViewModel : ViewModelBase
                 {
                     case true when !wasActive:
                         MarkDownloading(key);
+                        if (key == ToolVerifier.DenoKey && SelectedJsRuntime() == JsRuntimeKind.Deno)
+                            MarkDownloading(ToolVerifier.JsRuntimeKey);
                         break;
                     case false when wasActive:
                         await VerifyOneAsync(key); // download finished -> re-verify just this tool
+                        if (key == ToolVerifier.DenoKey && SelectedJsRuntime() == JsRuntimeKind.Deno)
+                            await VerifyOneAsync(ToolVerifier.JsRuntimeKey);
                         break;
                 }
             }

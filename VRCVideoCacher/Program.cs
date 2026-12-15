@@ -9,6 +9,7 @@ using SharpCompress.Common;
 using VRCVideoCacher.API;
 using VRCVideoCacher.Extensions;
 using VRCVideoCacher.Services;
+using VRCVideoCacher.Services.JsRuntime;
 using VRCVideoCacher.Services.Sabr;
 using VRCVideoCacher.Utils;
 using VRCVideoCacher.YTDL;
@@ -208,9 +209,15 @@ internal sealed class Program
         await Cookies.LoadAsync();
         if (ConfigManager.Instance.Config.YtdlpAutoUpdate && !LaunchArgs.UseGlobalPath)
         {
-            await ToolManager.Instance.TryDownloadDeno();
+            var selectedRuntime = JsRuntimeLocator.ConfiguredKind(ConfigManager.Instance.Config.JsRuntime);
+            if (ConfigManager.Instance.Config.SabrRestreamEnabled && selectedRuntime != JsRuntimeKind.Deno)
+                await ToolManager.Instance.TryDownloadDeno();
             ToolManager.Instance.StartToolUpdaterThread();
             _ = ToolManager.Instance.TryDownloadFfmpeg();
+            if (selectedRuntime == JsRuntimeKind.Deno)
+                await ToolManager.Instance.TryDownloadSelectedJsRuntime();
+            else
+                _ = ToolManager.Instance.TryDownloadSelectedJsRuntime();
         }
 
         // Readiness checks may have arrived already; only now may they start the provider.

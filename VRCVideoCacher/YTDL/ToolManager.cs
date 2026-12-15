@@ -8,6 +8,7 @@ using SharpCompress.Readers;
 using VRCVideoCacher.Extensions;
 using VRCVideoCacher.Models;
 using VRCVideoCacher.Services;
+using VRCVideoCacher.Services.JsRuntime;
 using VRCVideoCacher.Utils;
 
 namespace VRCVideoCacher.YTDL;
@@ -17,6 +18,12 @@ public partial class ToolManager
 {
     [PublicAPI] public readonly string DenoPath =
         Path.Join(Program.UtilsPath, OperatingSystem.IsWindows() ? "deno.exe" : "deno");
+
+    [PublicAPI] public readonly string NodePath =
+        Path.Join(Program.UtilsPath, OperatingSystem.IsWindows() ? "node.exe" : "node");
+
+    [PublicAPI] public readonly string BunPath =
+        Path.Join(Program.UtilsPath, OperatingSystem.IsWindows() ? "bun.exe" : "bun");
 
     [PublicAPI] public readonly string FfmpegPath =
         Path.Join(Program.UtilsPath, OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg");
@@ -58,16 +65,19 @@ public partial class ToolManager
 
     private ToolManager()
     {
-        // try to locate in PATH
+        // --global-path prefers PATH installations and never downloads managed copies. Node/Bun are
+        // optional, so fall back to the managed path when no global installation exists.
         if (LaunchArgs.UseGlobalPath)
         {
-            DenoPath = FileTools.Instance.LocateFile(OperatingSystem.IsWindows() ? "deno.exe" : "deno") ??
+            DenoPath = FileTools.Instance.LocateFile(DenoExeName) ??
                        throw new FileNotFoundException("Unable to find Deno runtime");
-            FfmpegPath = FileTools.Instance.LocateFile(OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg") ??
-                         string.Empty;
+            FfmpegPath = FileTools.Instance.LocateFile(FfmpegExeName) ?? string.Empty;
+            NodePath = FileTools.Instance.LocateFile(NodeExeName) ?? NodePath;
+            BunPath = FileTools.Instance.LocateFile(BunExeName) ?? BunPath;
         }
 
-        Log.Debug("Using Deno path: {DenoPath}, FFmpeg path: {FfmpegPath}", DenoPath, FfmpegPath);
+        Log.Debug("Using Deno path: {DenoPath}, Node path: {NodePath}, Bun path: {BunPath}, FFmpeg path: {FfmpegPath}",
+            DenoPath, NodePath, BunPath, FfmpegPath);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => OnExit();
     }
 
@@ -102,9 +112,17 @@ public partial class ToolManager
             await Task.Delay(interval);
             if (Volatile.Read(ref _isExit)) break;
             await VvcConfigService.Instance.GetConfig();
-            await Try.Run(TryDownloadDeno).OnFailure(ex =>
+            var config = ConfigManager.Instance.Config;
+            var selectedRuntime = JsRuntimeLocator.ConfiguredKind(config.JsRuntime);
+            if (config.SabrRestreamEnabled && selectedRuntime != JsRuntimeKind.Deno)
+                await Try.Run(TryDownloadDeno).OnFailure(ex =>
+                {
+                    Log.Warning(ex, "Deno update check failed");
+                    return Unit.TaskValue;
+                });
+            await Try.Run(TryDownloadSelectedJsRuntime).OnFailure(ex =>
             {
-                Log.Warning(ex, "Deno update check failed");
+                Log.Warning(ex, "JavaScript runtime update check failed");
                 return Unit.TaskValue;
             });
             await Try.Run(TryDownloadFfmpeg).OnFailure(ex =>
@@ -276,6 +294,230 @@ public partial class ToolManager
         }
     }
 
+    /// <summary>Downloads the runtime selected in config (Node.js, Bun or Deno). Embedded needs nothing.</summary>
+    [PublicAPI]
+    public async Task TryDownloadSelectedJsRuntime()
+    {
+        await Try.Run(async () =>
+        {
+            if (LaunchArgs.UseGlobalPath)
+            {
+                Log.Debug("Skipping JavaScript runtime download because --global-path is set");
+                return;
+            }
+
+            switch (JsRuntimeLocator.ConfiguredKind(ConfigManager.Instance.Config.JsRuntime))
+            {
+                case JsRuntimeKind.Node:
+                    await TryDownloadNode();
+                    break;
+                case JsRuntimeKind.Bun:
+                    await TryDownloadBun();
+                    break;
+                case JsRuntimeKind.Deno:
+                    await TryDownloadDeno();
+                    break;
+                default:
+                    Log.Debug("JavaScript runtime is embedded; no download needed");
+                    break;
+            }
+        }).OnFailure(ex =>
+        {
+            Log.Warning(ex, "JavaScript runtime update check failed");
+            return Unit.TaskValue;
+        });
+    }
+
+    /// <summary>
+    /// Downloads Node.js into <see cref="NodePath"/>. Picks the newest LTS release from
+    /// nodejs.org/dist/index.json (falling back to the newest release) and skips downloading when an
+    /// external Node.js is on PATH or the managed binary already matches that version.
+    /// </summary>
+    [PublicAPI]
+    public async Task TryDownloadNode()
+    {
+        await Try.Run(async () =>
+        {
+            if (LaunchArgs.UseGlobalPath || HasExternalOnPath(NodeExeName, NodePath))
+            {
+                Log.Information("Skipping Node.js download; using the existing installation");
+                return;
+            }
+
+            if (!Directory.Exists(Program.UtilsPath))
+            {
+                Log.Error("Failed to get Utils path for Node.js");
+                return;
+            }
+
+            using var response = await HttpUtil.HttpClient.GetAsync(JsRuntimeAssets.NodeIndexUrl);
+            if (!response.IsSuccessStatusCode)
+            {
+                Log.Warning("Failed to get Node.js release index: {ResponseStatusCode}", response.StatusCode);
+                return;
+            }
+
+            var latestVersion = JsRuntimeAssets.SelectLatestNodeVersion(await response.Content.ReadAsStringAsync());
+            if (string.IsNullOrEmpty(latestVersion))
+            {
+                Log.Warning("Failed to parse Node.js release index.");
+                return;
+            }
+
+            var currentVersion = Versions.Instance.CurrentVersion.Node;
+            if (!File.Exists(NodePath))
+                currentVersion = "Not Installed";
+            else if (!await CheckIfProcessStarts(NodePath))
+                currentVersion = "Not Working";
+
+            Log.Information("Node.js Current: {Installed} Latest: {Latest}", currentVersion, latestVersion);
+            if (currentVersion == latestVersion)
+            {
+                Log.Information("Node.js is up to date.");
+                return;
+            }
+
+            var assetName = JsRuntimeAssets.NodeAssetNameForCurrentPlatform(latestVersion);
+            if (assetName is null)
+            {
+                Log.Error("Unsupported platform for Node.js download: {OSArchitecture}", RuntimeInformation.OSArchitecture);
+                return;
+            }
+
+            var url = JsRuntimeAssets.NodeDownloadUrl(latestVersion, assetName);
+            Log.Information("Downloading Node.js {Version}...", latestVersion);
+            using var activity = StatusService.Begin(StatusCategory.Provisioning,
+                string.Format(Localizer.Get("StatusDownloading"), "Node.js"), key: ToolVerifier.JsRuntimeKey);
+            var report = activity.Report;
+
+            async Task DownloadAsync()
+            {
+                using var downloadResponse =
+                    await HttpUtil.DownloadClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+                downloadResponse.EnsureSuccessStatusCode();
+                await using var responseStream = new ProgressStream(
+                    await downloadResponse.Content.ReadAsStreamAsync(), downloadResponse.Content.Headers.ContentLength,
+                    report, DownloadStallTimeout);
+                var extracted = await ExtractArchiveAsync(responseStream,
+                    key => string.Equals(Path.GetFileName(key), NodeExeName, StringComparison.OrdinalIgnoreCase)
+                        ? NodePath
+                        : null,
+                    FileTools.Instance.MarkFileExecutable);
+                if (extracted == 0)
+                    throw new("Node.js archive did not contain the node runtime.");
+
+                Versions.Instance.CurrentVersion.Node = latestVersion;
+                Versions.Instance.Save();
+                Log.Information("Node.js downloaded and extracted.");
+            }
+
+            try
+            {
+                await RetryAsync(DownloadAsync, "Node.js download");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Node.js download failed after retries.");
+            }
+        }).OnFailure(ex =>
+        {
+            Log.Warning(ex, "Node.js update check failed");
+            return Unit.TaskValue;
+        });
+    }
+
+    /// <summary>
+    /// Downloads the latest Bun release into <see cref="BunPath"/>. Skips when an external Bun is on PATH
+    /// or the managed binary already starts; the version is recorded after extraction.
+    /// </summary>
+    [PublicAPI]
+    public async Task TryDownloadBun()
+    {
+        await Try.Run(async () =>
+        {
+            if (LaunchArgs.UseGlobalPath || HasExternalOnPath(BunExeName, BunPath))
+            {
+                Log.Information("Skipping Bun download; using the existing installation");
+                return;
+            }
+
+            if (!Directory.Exists(Program.UtilsPath))
+            {
+                Log.Error("Failed to get Utils path for Bun");
+                return;
+            }
+
+            if (File.Exists(BunPath))
+            {
+                if (await CheckIfProcessStarts(BunPath, "--version"))
+                {
+                    Log.Information("Bun is installed and working; skipping download.");
+                    return;
+                }
+                Log.Warning("Managed Bun binary is not working; downloading a replacement.");
+            }
+
+            var assetName = JsRuntimeAssets.BunAssetNameForCurrentPlatform();
+            if (assetName is null)
+            {
+                Log.Error("Unsupported platform for Bun download: {OSArchitecture}", RuntimeInformation.OSArchitecture);
+                return;
+            }
+
+            var url = JsRuntimeAssets.BunDownloadUrl(assetName);
+            Log.Information("Downloading Bun...");
+            using var activity = StatusService.Begin(StatusCategory.Provisioning,
+                string.Format(Localizer.Get("StatusDownloading"), "Bun"), key: ToolVerifier.JsRuntimeKey);
+            var report = activity.Report;
+
+            async Task DownloadAsync()
+            {
+                using var downloadResponse =
+                    await HttpUtil.DownloadClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+                downloadResponse.EnsureSuccessStatusCode();
+                await using var responseStream = new ProgressStream(
+                    await downloadResponse.Content.ReadAsStreamAsync(), downloadResponse.Content.Headers.ContentLength,
+                    report, DownloadStallTimeout);
+                var extracted = await ExtractArchiveAsync(responseStream,
+                    key => string.Equals(Path.GetFileName(key), BunExeName, StringComparison.OrdinalIgnoreCase)
+                        ? BunPath
+                        : null,
+                    FileTools.Instance.MarkFileExecutable);
+                if (extracted == 0)
+                    throw new("Bun archive did not contain the bun runtime.");
+
+                Versions.Instance.CurrentVersion.Bun = await GetProcessVersionAsync(BunPath) ?? string.Empty;
+                Versions.Instance.Save();
+                Log.Information("Bun downloaded and extracted.");
+            }
+
+            try
+            {
+                await RetryAsync(DownloadAsync, "Bun download");
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Bun download failed after retries.");
+            }
+        }).OnFailure(ex =>
+        {
+            Log.Warning(ex, "Bun update check failed");
+            return Unit.TaskValue;
+        });
+    }
+
+    private static string NodeExeName => OperatingSystem.IsWindows() ? "node.exe" : "node";
+    private static string BunExeName => OperatingSystem.IsWindows() ? "bun.exe" : "bun";
+    private static string DenoExeName => OperatingSystem.IsWindows() ? "deno.exe" : "deno";
+    private static string FfmpegExeName => OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
+
+    private static bool HasExternalOnPath(string exeName, string managedPath)
+    {
+        var found = FileTools.Instance.LocateFile(exeName);
+        return !string.IsNullOrEmpty(found) &&
+               !string.Equals(Path.GetFullPath(found), Path.GetFullPath(managedPath), StringComparison.OrdinalIgnoreCase);
+    }
+
     [PublicAPI]
     public async Task TryDownloadFfmpeg()
     {
@@ -443,7 +685,12 @@ public partial class ToolManager
                && !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
     }
 
-    private async Task<bool> CheckIfProcessStarts(string path, string arg = "--version")
+    private async Task<bool> CheckIfProcessStarts(string path, string arg = "--version") =>
+        await GetProcessVersionAsync(path, arg) != null;
+
+    /// <summary>Runs the binary with <paramref name="arg"/> (default <c>--version</c>) and returns its
+    /// first output line when it exits cleanly; null on failure. Bounded by a 10-second timeout.</summary>
+    private async Task<string?> GetProcessVersionAsync(string path, string arg = "--version")
     {
         var processName = Path.GetFileNameWithoutExtension(path);
         return await Try.Run(async () =>
@@ -463,17 +710,25 @@ public partial class ToolManager
             process.Start();
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             using var processTracker = ChildProcessTracker.Instance.Tracking(process);
-            if (processTracker.TrackResult == ChildProcessTracker.TrackResult.Terminating) return false;
+            if (processTracker.TrackResult == ChildProcessTracker.TrackResult.Terminating) return null;
+            var stdout = process.StandardOutput.ReadToEndAsync(cts.Token);
+            var stderr = process.StandardError.ReadToEndAsync(cts.Token);
             await process.WaitForExitAsync(cts.Token);
-            if (process.ExitCode == 0) return true;
-            var output = await process.StandardOutput.ReadToEndAsync(cts.Token);
-            var error = await process.StandardError.ReadToEndAsync(cts.Token);
+            var output = await stdout;
+            var error = await stderr;
+            if (process.ExitCode == 0)
+            {
+                var line = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim();
+                if (string.IsNullOrEmpty(line))
+                    line = error.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim();
+                return string.IsNullOrEmpty(line) ? "installed" : line;
+            }
             Log.Error("Error starting {ProcessName}: {Output} {Error}", processName, output, error);
-            return false;
+            return null;
         }).GetOrElse(ex =>
         {
             Log.Error(ex, "Exception while starting {ProcessName}: {Message}", processName, ex.Message);
-            return Task.FromResult(false);
+            return Task.FromResult<string?>(null);
         });
     }
 

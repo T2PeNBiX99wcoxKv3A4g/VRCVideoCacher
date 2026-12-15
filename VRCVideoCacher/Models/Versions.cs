@@ -38,5 +38,7 @@ public class VersionJson
 {
     public string Ffmpeg { get; set; } = string.Empty;
     public string Deno { get; set; } = string.Empty;
+    public string Node { get; set; } = string.Empty;
+    public string Bun { get; set; } = string.Empty;
     public string BgUtil { get; set; } = string.Empty;
 }

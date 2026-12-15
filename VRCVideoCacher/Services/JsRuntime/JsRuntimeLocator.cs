@@ -16,6 +16,12 @@ public sealed record JsRuntimeSearchOptions
     /// <summary>Bundled Deno path checked before looking at PATH.</summary>
     public string? BundledDenoPath { get; init; }
 
+    /// <summary>Managed Node.js path checked before looking at PATH.</summary>
+    public string? ManagedNodePath { get; init; }
+
+    /// <summary>Managed Bun path checked before looking at PATH.</summary>
+    public string? ManagedBunPath { get; init; }
+
     /// <summary>PATH value to search for node/bun/deno. Defaults to the process PATH.</summary>
     public string? PathEnvironment { get; init; }
 
@@ -28,7 +34,9 @@ public static class JsRuntimeLocator
     public static JsRuntimeSearchOptions CreateDefault() => new()
     {
         Preferred = ParseKind(ConfigManager.Instance.Config.JsRuntime),
-        BundledDenoPath = ToolManager.Instance.DenoPath
+        BundledDenoPath = ToolManager.Instance.DenoPath,
+        ManagedNodePath = ToolManager.Instance.NodePath,
+        ManagedBunPath = ToolManager.Instance.BunPath
     };
 
     /// <summary>Maps the configured runtime name ("bun", "deno", "node") to a kind; unknown = null.</summary>
@@ -41,9 +49,12 @@ public static class JsRuntimeLocator
         _ => null
     };
 
+    /// <summary>Configured runtime with the same default as the settings UI: unknown/missing = Node.js.</summary>
+    public static JsRuntimeKind ConfiguredKind(string? value) => ParseKind(value) ?? JsRuntimeKind.Node;
+
     /// <summary>
     /// Selects the first available runtime: explicit override, preferred runtime, bundled Deno,
-    /// then node and bun on PATH.
+    /// then managed/PATH node and bun, finally embedded Jint.
     /// </summary>
     public static Task<JsRuntimeInfo?> FindAsync(JsRuntimeSearchOptions? options = null, CancellationToken ct = default)
     {
@@ -112,9 +123,15 @@ public static class JsRuntimeLocator
         if (kind == JsRuntimeKind.Embedded)
             return new(JsRuntimeKind.Embedded, "embedded");
 
-        if (kind == JsRuntimeKind.Deno && !string.IsNullOrWhiteSpace(options.BundledDenoPath) &&
-            File.Exists(options.BundledDenoPath))
-            return new(JsRuntimeKind.Deno, options.BundledDenoPath);
+        var managedPath = kind switch
+        {
+            JsRuntimeKind.Deno => options.BundledDenoPath,
+            JsRuntimeKind.Node => options.ManagedNodePath,
+            JsRuntimeKind.Bun => options.ManagedBunPath,
+            _ => null
+        };
+        if (!string.IsNullOrWhiteSpace(managedPath) && File.Exists(managedPath))
+            return new(kind, managedPath);
 
         foreach (var directory in directories)
             foreach (var name in ExecutableNames(kind))

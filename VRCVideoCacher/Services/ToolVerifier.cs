@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using System.Text;
+using Jeek.Avalonia.Localization;
 using VRCVideoCacher.Extensions;
 using VRCVideoCacher.Models;
+using VRCVideoCacher.Services.JsRuntime;
 using VRCVideoCacher.Services.Sabr;
 using VRCVideoCacher.Utils;
 using VRCVideoCacher.YTDL;
@@ -11,6 +13,17 @@ namespace VRCVideoCacher.Services;
 /// <summary>Result of verifying a required tool. <see cref="Present"/> distinguishes "missing" from "ran but failed".</summary>
 public readonly record struct ToolCheck(bool Ok, bool Present, string Detail);
 
+public enum JsRuntimeCheckState
+{
+    Ok,
+    Fallback,
+    Embedded,
+    Failed
+}
+
+/// <summary>Configured JavaScript runtime verification result for the dashboard.</summary>
+public readonly record struct JsRuntimeCheck(JsRuntimeCheckState State, string Detail);
+
 /// <summary>
 /// Actively verifies that each required external tool is present AND functioning — it runs the binary
 /// (<c>--version</c>) or pings the service, never just <c>File.Exists</c>. Used by the dashboard.
@@ -19,11 +32,65 @@ public static class ToolVerifier
 {
     // Stable keys shared with StatusService so the dashboard can tell which tool a download activity is for.
     public const string FfmpegKey = "ffmpeg";
+    public const string JsRuntimeKey = "js-runtime";
     public const string DenoKey = "deno";
     public const string PotProviderKey = "pot-provider";
 
     public static Task<ToolCheck> VerifyDenoAsync() => RunVersionAsync(ToolManager.Instance.DenoPath, "--version");
     public static Task<ToolCheck> VerifyFfmpegAsync() => RunVersionAsync(ToolManager.Instance.FfmpegPath, "-version");
+
+    /// <summary>
+    /// Verifies the runtime selected in config. Reports healthy (name + version), fallback (configured
+    /// runtime missing but the locator found another one), embedded (no external runtime needed), or failed.
+    /// </summary>
+    public static async Task<JsRuntimeCheck> VerifyJsRuntimeAsync()
+    {
+        var configured = JsRuntimeLocator.ConfiguredKind(ConfigManager.Instance.Config.JsRuntime);
+        if (configured == JsRuntimeKind.Embedded)
+            return new(JsRuntimeCheckState.Embedded, Localizer.Get("EmbeddedRuntime"));
+
+        var options = JsRuntimeLocator.CreateDefault() with { Preferred = configured };
+        var found = await JsRuntimeLocator.FindAsync(options);
+        if (found is null)
+            return new(JsRuntimeCheckState.Failed, string.Empty);
+
+        if (found.Kind == configured)
+        {
+            var check = await RunVersionAsync(found.Path, "--version");
+            return check.Ok
+                ? new(JsRuntimeCheckState.Ok, FormatRuntime(configured, check.Detail))
+                : new(JsRuntimeCheckState.Failed, string.Empty);
+        }
+
+        var fallback = found.Kind == JsRuntimeKind.Embedded
+            ? Localizer.Get("EmbeddedRuntime")
+            : await FormatRuntimeAsync(found);
+        return new(JsRuntimeCheckState.Fallback,
+            string.Format(Localizer.Get("JsRuntimeFallback"), DisplayName(configured), fallback));
+    }
+
+    public static string DisplayName(JsRuntimeKind kind) => kind switch
+    {
+        JsRuntimeKind.Node => "Node.js",
+        JsRuntimeKind.Bun => "Bun",
+        JsRuntimeKind.Deno => "Deno",
+        _ => "Embedded"
+    };
+
+    private static async Task<string> FormatRuntimeAsync(JsRuntimeInfo runtime)
+    {
+        var check = await RunVersionAsync(runtime.Path, "--version");
+        return FormatRuntime(runtime.Kind, check.Ok ? check.Detail : string.Empty);
+    }
+
+    private static string FormatRuntime(JsRuntimeKind kind, string version)
+    {
+        var name = DisplayName(kind);
+        var trimmed = version.Trim();
+        if (trimmed.StartsWith(name, StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[name.Length..].Trim();
+        return string.IsNullOrEmpty(trimmed) ? name : $"{name} {trimmed}";
+    }
 
     public static async Task<ToolCheck> VerifyPotProviderAsync()
     {
