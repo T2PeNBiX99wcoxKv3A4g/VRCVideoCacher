@@ -37,6 +37,7 @@ public static class JsRuntimeLocator
         "bun" => JsRuntimeKind.Bun,
         "deno" => JsRuntimeKind.Deno,
         "node" => JsRuntimeKind.Node,
+        "jint" or "embedded" => JsRuntimeKind.Embedded,
         _ => null
     };
 
@@ -76,16 +77,28 @@ public static class JsRuntimeLocator
         if (options.Preferred is { } preferred && FindKind(preferred, options, directories) is { } preferredInfo)
             return preferredInfo;
 
-        foreach (var kind in new[] { JsRuntimeKind.Deno, JsRuntimeKind.Node, JsRuntimeKind.Bun })
+        foreach (var kind in new[] { JsRuntimeKind.Deno, JsRuntimeKind.Node, JsRuntimeKind.Bun, JsRuntimeKind.Embedded })
         {
             if (kind == options.Preferred)
                 continue;
             if (FindKind(kind, options, directories) is { } fallback)
             {
-                if (options.Preferred is { } wanted)
+                if (fallback.Kind == JsRuntimeKind.Embedded && options.Preferred != JsRuntimeKind.Embedded)
+                {
+                    if (options.Preferred is { } wanted)
+                        Serilog.Log.Warning(
+                            "Preferred JavaScript runtime {Preferred} was not found; falling back to embedded Jint (in-process, slower)",
+                            wanted);
+                    else
+                        Serilog.Log.Warning(
+                            "No external JavaScript runtime found; falling back to embedded Jint (in-process, slower)");
+                }
+                else if (options.Preferred is { } wanted)
+                {
                     Serilog.Log.Warning(
                         "Preferred JavaScript runtime {Preferred} was not found; falling back to {Fallback}",
                         wanted, fallback.Kind);
+                }
                 return fallback;
             }
         }
@@ -96,6 +109,9 @@ public static class JsRuntimeLocator
     private static JsRuntimeInfo? FindKind(JsRuntimeKind kind, JsRuntimeSearchOptions options,
         IReadOnlyList<string> directories)
     {
+        if (kind == JsRuntimeKind.Embedded)
+            return new(JsRuntimeKind.Embedded, "embedded");
+
         if (kind == JsRuntimeKind.Deno && !string.IsNullOrWhiteSpace(options.BundledDenoPath) &&
             File.Exists(options.BundledDenoPath))
             return new(JsRuntimeKind.Deno, options.BundledDenoPath);

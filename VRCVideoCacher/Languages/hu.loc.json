@@ -63,7 +63,7 @@
   "FormatPreferences": "YouTube formátumbeállítások",
   "ToolSettings": "Eszközök",
   "JsRuntime": "JavaScript futtatókörnyezet",
-  "JsRuntimeTooltip": "A YouTube JavaScript-kihívásainak megoldására használt futtatókörnyezet. Alapértelmezés: Bun; ha nem található, más telepített futtatókörnyezetre vált.",
+  "JsRuntimeTooltip": "A YouTube JavaScript-kihívásainak megoldására használt futtatókörnyezet. Alapértelmezés: Bun; ha nem található, más telepített futtatókörnyezetre vált. Az Embedded (Jint) a folyamaton belül fut külső futtatókörnyezet nélkül, és lassabb lehet.",
   "UseYouTubeCookies": "YouTube Sütik Használata (böngésző kiegészítő szükséges)",
   "AutoUpdateUtils": "Eszközök automatikus frissítése (FFmpeg és Deno)",
   "Uninstall": "Eltávolítás",

@@ -63,7 +63,7 @@
   "FormatPreferences": "YouTube フォーマットの設定",
   "ToolSettings": "ツール",
   "JsRuntime": "JavaScript ランタイム",
-  "JsRuntimeTooltip": "YouTube の JavaScript チャレンジを解くために使用するランタイムです。既定は Bun で、見つからない場合は他のインストール済みランタイムにフォールバックします。",
+  "JsRuntimeTooltip": "YouTube の JavaScript チャレンジを解くために使用するランタイムです。既定は Bun で、見つからない場合は他のインストール済みランタイムにフォールバックします。Embedded (Jint) は外部ランタイムなしでプロセス内で実行され、動作が遅い場合があります。",
   "UseYouTubeCookies": "YouTube の Cookie を使用する (ブラウザーの拡張機能が必要)",
   "AutoUpdateUtils": "ツールを自動更新 (FFmpeg と Deno)",
   "Uninstall": "アンインストール",

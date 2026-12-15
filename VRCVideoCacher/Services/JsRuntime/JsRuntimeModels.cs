@@ -4,7 +4,10 @@ public enum JsRuntimeKind
 {
     Deno,
     Node,
-    Bun
+    Bun,
+
+    /// <summary>In-process Jint interpreter; no external runtime executable.</summary>
+    Embedded
 }
 
 public sealed record JsRuntimeInfo(JsRuntimeKind Kind, string Path);

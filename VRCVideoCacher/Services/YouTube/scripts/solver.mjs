@@ -15,7 +15,9 @@ if (typeof structuredClone !== "function") {
 //__YT_SOLVER_CORE__
 
 let input = "";
-if (typeof Deno !== "undefined") {
+if (typeof globalThis.__JSC_INPUT__ === "string") {
+  input = globalThis.__JSC_INPUT__;
+} else if (typeof Deno !== "undefined") {
   const chunks = [];
   for await (const chunk of Deno.stdin.readable) chunks.push(chunk);
   const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
@@ -31,4 +33,9 @@ if (typeof Deno !== "undefined") {
   input = fs.readFileSync(0, "utf8");
 }
 
-console.log(JSON.stringify(jsc.default(JSON.parse(input))));
+const output = JSON.stringify(jsc.default(JSON.parse(input)));
+if (typeof globalThis.__JSC_EMIT__ === "function") {
+  globalThis.__JSC_EMIT__(output);
+} else {
+  console.log(output);
+}

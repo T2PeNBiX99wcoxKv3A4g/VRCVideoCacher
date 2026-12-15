@@ -36,6 +36,8 @@ public static class JsRuntimeCommandLine
             case JsRuntimeKind.Bun:
                 Add(startInfo, "run");
                 break;
+            case JsRuntimeKind.Embedded:
+                throw new NotSupportedException("The embedded JavaScript runtime has no command line.");
         }
 
         Add(startInfo, request.RuntimeFlags);

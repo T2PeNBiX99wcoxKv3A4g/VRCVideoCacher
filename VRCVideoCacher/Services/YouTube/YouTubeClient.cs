@@ -60,7 +60,10 @@ public sealed class YouTubeClient(
             ? new BgUtilHttpPotProvider(httpClient, BgUtilPotProvider.BaseUrl,
                 Program.Logger.ForContext<BgUtilHttpPotProvider>())
             : NullYouTubePotProvider.Instance;
-        return new(httpClient, cookies, pot, new YouTubeJsChallengeSolver(new ProcessJsRuntime(runtimeInfo)),
+        IJsRuntime runtime = runtimeInfo.Kind == JsRuntimeKind.Embedded
+            ? new JintJsRuntime()
+            : new ProcessJsRuntime(runtimeInfo);
+        return new(httpClient, cookies, pot, new YouTubeJsChallengeSolver(runtime),
             Program.Logger.ForContext<YouTubeClient>(), primary, fallback);
     }
 

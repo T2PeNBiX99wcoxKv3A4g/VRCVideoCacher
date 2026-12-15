@@ -137,6 +137,7 @@
         <PackageReference Include="AsyncImageLoader.Avalonia" Version="4.0.0"/>
         <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.1" />
         <PackageReference Include="EmbedIO" Version="3.5.2"/>
+        <PackageReference Include="Jint" Version="4.18.2" />
         <PackageReference Include="Newtonsoft.Json" Version="13.0.4"/>
         <PackageReference Include="securifybv.ShellLink" Version="0.1.0"/>
         <PackageReference Include="Semver" Version="3.0.0"/>

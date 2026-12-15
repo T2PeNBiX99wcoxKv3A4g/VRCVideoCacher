@@ -65,12 +65,13 @@ public class YouTubeJsRuntimeTests
         Assert.Equal(JsRuntimeKind.Bun, withBun?.Kind);
         Assert.Equal(bun, withBun?.Path);
 
-        var none = await JsRuntimeLocator.FindAsync(new()
+        var embedded = await JsRuntimeLocator.FindAsync(new()
         {
             BundledDenoPath = Path.Combine(folder.Path, "missing-deno"),
             PathDirectories = [Path.Combine(folder.Path, "empty")]
         });
-        Assert.Null(none);
+        Assert.Equal(JsRuntimeKind.Embedded, embedded?.Kind);
+        Assert.Equal("embedded", embedded?.Path);
     }
 
     [Fact]
@@ -119,9 +120,20 @@ public class YouTubeJsRuntimeTests
         Assert.Equal(JsRuntimeKind.Deno, missingPreferred?.Kind);
         Assert.Equal(bundledDeno, missingPreferred?.Path);
 
+        var withEmbedded = await JsRuntimeLocator.FindAsync(new()
+        {
+            Preferred = JsRuntimeKind.Embedded,
+            BundledDenoPath = bundledDeno,
+            PathDirectories = [bin]
+        });
+        Assert.Equal(JsRuntimeKind.Embedded, withEmbedded?.Kind);
+        Assert.Equal("embedded", withEmbedded?.Path);
+
         Assert.Equal(JsRuntimeKind.Bun, JsRuntimeLocator.ParseKind("bun"));
         Assert.Equal(JsRuntimeKind.Deno, JsRuntimeLocator.ParseKind(" Deno "));
         Assert.Equal(JsRuntimeKind.Node, JsRuntimeLocator.ParseKind("node"));
+        Assert.Equal(JsRuntimeKind.Embedded, JsRuntimeLocator.ParseKind("jint"));
+        Assert.Equal(JsRuntimeKind.Embedded, JsRuntimeLocator.ParseKind("embedded"));
         Assert.Null(JsRuntimeLocator.ParseKind("unknown"));
     }
 
@@ -178,6 +190,29 @@ public class YouTubeJsRuntimeTests
         var bunArgs = bun.ArgumentList.ToList();
         Assert.Equal("run", bunArgs[0]);
         Assert.Equal(script, bunArgs[1]);
+    }
+
+    [Fact]
+    public async Task EmbeddedRuntimeExecutesModuleInProcessAndCapturesOutput()
+    {
+        using var folder = new TempFolder();
+        var scriptPath = await folder.WriteFileAsync("solver.mjs",
+            "const input = JSON.parse(globalThis.__JSC_INPUT__);\n" +
+            "globalThis.__JSC_EMIT__(JSON.stringify({ type: \"result\", value: input.value }));\n");
+        var runtime = new JintJsRuntime();
+
+        var result = await runtime.RunAsync(new()
+        {
+            ScriptPath = scriptPath,
+            Stdin = """{"value":"in-process"}""",
+            WorkingDirectory = folder.Path,
+            Timeout = TimeSpan.FromSeconds(5)
+        });
+
+        Assert.True(result.Success);
+        Assert.Contains("in-process", result.StandardOutput);
+        Assert.Equal(JsRuntimeKind.Embedded, runtime.Info.Kind);
+        Assert.Throws<NotSupportedException>(() => runtime.CreateStartInfo(new() { ScriptPath = scriptPath }));
     }
 
     [Fact]

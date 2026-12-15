@@ -63,7 +63,7 @@
   "FormatPreferences": "YouTube 格式偏好",
   "ToolSettings": "工具",
   "JsRuntime": "JavaScript 執行環境",
-  "JsRuntimeTooltip": "用於解算 YouTube JavaScript 挑戰的執行環境。預設為 Bun，找不到時會改用其他已安裝的執行環境。",
+  "JsRuntimeTooltip": "用於解算 YouTube JavaScript 挑戰的執行環境。預設為 Bun，找不到時會改用其他已安裝的執行環境。Embedded (Jint) 在處理程序內執行，不需要外部執行環境，但速度可能較慢。",
   "UseYouTubeCookies": "使用 YouTube Cookie（需要浏览器扩展）",
   "AutoUpdateUtils": "自动更新工具（FFmpeg 和 Deno）",
   "Uninstall": "卸载",

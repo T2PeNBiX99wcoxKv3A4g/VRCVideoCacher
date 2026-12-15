@@ -6,11 +6,13 @@ namespace VRCVideoCacher.Services.YouTube;
 
 /// <summary>
 /// Composes the EJS core solver with local meriyah/astring modules into a temporary
-/// directory and runs it through the selected <see cref="IJsRuntime"/> (Deno, Node or Bun).
+/// directory and runs it through the selected <see cref="IJsRuntime"/> (Deno, Node, Bun or embedded Jint).
 /// </summary>
 public sealed class YouTubeJsChallengeSolver(IJsRuntime runtime) : IYouTubeJsSolver
 {
     private const string CorePlaceholder = "//__YT_SOLVER_CORE__";
+    private static readonly TimeSpan ExternalTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan EmbeddedTimeout = TimeSpan.FromMinutes(2);
 
     public IJsRuntime Runtime { get; } = runtime;
 
@@ -50,7 +52,7 @@ public sealed class YouTubeJsChallengeSolver(IJsRuntime runtime) : IYouTubeJsSol
                 ScriptPath = solverPath,
                 Stdin = payload.ToString(Formatting.None),
                 WorkingDirectory = workDir,
-                Timeout = TimeSpan.FromSeconds(30)
+                Timeout = Runtime.Info.Kind == JsRuntimeKind.Embedded ? EmbeddedTimeout : ExternalTimeout
             }, ct);
 
             if (!result.Success)

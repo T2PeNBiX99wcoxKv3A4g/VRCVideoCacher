@@ -222,6 +222,7 @@
                                       HorizontalAlignment="Stretch"
                                       ToolTip.Tip="{l:Localize JsRuntimeTooltip}">
                                 <ComboBoxItem Content="Bun" />
+                                <ComboBoxItem Content="Embedded (Jint, slower)" />
                                 <ComboBoxItem Content="Deno" />
                                 <ComboBoxItem Content="Node.js" />
                             </ComboBox>
