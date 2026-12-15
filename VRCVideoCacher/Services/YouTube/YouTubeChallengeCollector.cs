@@ -26,9 +26,9 @@ public static class YouTubeChallengeCollector
                         var cipher = raw["signatureCipher"]?.Value<string>() ?? raw["cipher"]?.Value<string>();
                         if (!string.IsNullOrEmpty(cipher))
                         {
-                            url = YouTubeUrlHelpers.ParseSignatureCipherUrl(cipher);
-                            var encrypted = YouTubeUrlHelpers.ParseSignatureCipherEncryptedSignature(cipher);
-                            if (!string.IsNullOrEmpty(encrypted))
+                            var values = YouTubeUrlHelpers.ParseQuery(cipher);
+                            url = values.GetValueOrDefault("url");
+                            if (values.GetValueOrDefault("s") is { Length: > 0 } encrypted)
                                 sigLengths.Add(encrypted.Length);
                         }
                     }

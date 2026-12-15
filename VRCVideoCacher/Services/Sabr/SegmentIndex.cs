@@ -16,9 +16,11 @@ namespace VRCVideoCacher.Services.Sabr;
 /// </summary>
 internal sealed class SegmentIndex
 {
+    private long[]? _starts;
+
     public required IReadOnlyList<long> DurationsMs { get; init; }
 
-    public long TotalDurationMs => DurationsMs.Sum();
+    public long TotalDurationMs => Starts()[^1];
     public int Count => DurationsMs.Count;
 
     /// <summary>
@@ -45,24 +47,52 @@ internal sealed class SegmentIndex
     /// <summary>Start time of a segment, for turning a seek target into a SABR <c>player_time_ms</c>.</summary>
     public long StartMsOf(int index)
     {
-        long start = 0;
-        for (var i = 0; i < index && i < DurationsMs.Count; i++)
-            start += DurationsMs[i];
-        return start;
+        if (index <= 0)
+            return 0;
+        var starts = Starts();
+        return index >= starts.Length ? starts[^1] : starts[index];
     }
 
     /// <summary>The segment containing <paramref name="timeMs"/>.</summary>
     public int IndexAt(long timeMs)
     {
-        long start = 0;
-        for (var i = 0; i < DurationsMs.Count; i++)
+        var starts = Starts();
+        var count = starts.Length - 1;
+        if (count <= 0)
+            return 0;
+
+        var low = 0;
+        var high = count - 1;
+        while (low < high)
         {
-            start += DurationsMs[i];
-            if (timeMs < start)
-                return i;
+            var middle = low + (high - low) / 2;
+            if (timeMs < starts[middle + 1])
+                high = middle;
+            else
+                low = middle + 1;
         }
 
-        return Math.Max(0, DurationsMs.Count - 1);
+        return low;
+    }
+
+    /// <summary>Prefix sums of the fragment durations: element i is segment i's start, the last is the total.</summary>
+    private long[] Starts()
+    {
+        var starts = _starts;
+        if (starts is not null)
+            return starts;
+        var durations = DurationsMs;
+        var built = new long[durations.Count + 1];
+        long total = 0;
+        for (var i = 0; i < durations.Count; i++)
+        {
+            built[i] = total;
+            total += durations[i];
+        }
+
+        built[durations.Count] = total;
+        Interlocked.CompareExchange(ref _starts, built, null);
+        return _starts!;
     }
 
     /// <summary>

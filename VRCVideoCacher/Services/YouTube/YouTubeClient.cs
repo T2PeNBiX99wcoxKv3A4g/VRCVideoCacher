@@ -32,8 +32,11 @@ public sealed class YouTubeClient(
     private readonly ILogger? _log = log;
     private readonly YouTubeClientProfile _primary = primary ?? YouTubeClientProfile.Web;
     private readonly YouTubeClientProfile? _fallback = fallback ?? YouTubeClientProfile.AndroidVr;
+    private const int NoSignatureTimestamp = -1;
+
     private readonly ConcurrentDictionary<string, string> _challengeCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _playerJsCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _playerJsGates = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _signatureTimestampCache = new(StringComparer.Ordinal);
     private static readonly Regex SignatureTimestampRegex =
         new(@"(?:signatureTimestamp|sts)\s*:\s*(\d{5,8})", RegexOptions.Compiled);
@@ -144,8 +147,12 @@ public sealed class YouTubeClient(
         return await SelectStreamUrlAsync(media, selector, ct);
     }
 
-    public async Task<string?> SelectStreamUrlAsync(YouTubeMedia media, string selector,
-        CancellationToken ct = default)
+    public Task<string?> SelectStreamUrlAsync(YouTubeMedia media, string selector,
+        CancellationToken ct = default) =>
+        SelectStreamUrlCoreAsync(media, selector, null, ct);
+
+    private async Task<string?> SelectStreamUrlCoreAsync(YouTubeMedia media, string selector,
+        HlsPlaylistCache? hlsCache, CancellationToken ct)
     {
         var format = YouTubeFormatSelector.Select(media.Formats, selector);
         if (!string.IsNullOrEmpty(format?.Url))
@@ -153,21 +160,37 @@ public sealed class YouTubeClient(
         if (string.IsNullOrEmpty(media.HlsManifestUrl))
             return null;
 
-        try
+        IReadOnlyList<YouTubeFormat>? hlsFormats = hlsCache is { Loaded: true } ? hlsCache.Formats : null;
+        if (hlsFormats is null)
         {
-            var playlist = await http.GetStringAsync(media.HlsManifestUrl, ct);
-            var hlsFormats = YouTubeHlsParser.ParseMasterPlaylist(media.HlsManifestUrl, playlist, media.PoToken);
-            return YouTubeFormatSelector.Select(hlsFormats, selector)?.Url;
+            try
+            {
+                var playlist = await http.GetStringAsync(media.HlsManifestUrl, ct);
+                hlsFormats = YouTubeHlsParser.ParseMasterPlaylist(media.HlsManifestUrl, playlist, media.PoToken);
+                if (hlsCache is not null)
+                {
+                    hlsCache.Formats = hlsFormats;
+                    hlsCache.Loaded = true;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (HttpRequestException ex)
+            {
+                _log?.Debug(ex, "Failed to read HLS master playlist for {VideoId}", media.Id);
+                return null;
+            }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (HttpRequestException ex)
-        {
-            _log?.Debug(ex, "Failed to read HLS master playlist for {VideoId}", media.Id);
-            return null;
-        }
+
+        return YouTubeFormatSelector.Select(hlsFormats, selector)?.Url;
+    }
+
+    private sealed class HlsPlaylistCache
+    {
+        public bool Loaded { get; set; }
+        public IReadOnlyList<YouTubeFormat>? Formats { get; set; }
     }
 
     public async Task<(string Url, bool Success)> GetLegacyStreamUrlAsync(string videoUrlOrId, bool avPro,
@@ -178,10 +201,11 @@ public sealed class YouTubeClient(
         var selector = avPro
             ? YouTubeFormatSelector.BuildAvProSelector(Math.Min(maxHeight, 1080), allowAv1, allowVp9, dubLanguage)
             : YouTubeFormatSelector.BuildUnitySelector(Math.Clamp(maxHeight, 360, 1080));
-        var url = await SelectStreamUrlAsync(media, selector, ct);
+        var hlsCache = new HlsPlaylistCache();
+        var url = await SelectStreamUrlCoreAsync(media, selector, hlsCache, ct);
         if (url is null && avPro)
-            url = await SelectStreamUrlAsync(media,
-                YouTubeFormatSelector.BuildUnitySelector(Math.Clamp(maxHeight, 360, 1080)), ct);
+            url = await SelectStreamUrlCoreAsync(media,
+                YouTubeFormatSelector.BuildUnitySelector(Math.Clamp(maxHeight, 360, 1080)), hlsCache, ct);
         return (url ?? string.Empty, url is not null);
     }
 
@@ -212,8 +236,10 @@ public sealed class YouTubeClient(
         // The web client's player request needs the GVS PO token up front — without it YouTube answers
         // the player call with UNPLAYABLE "The page needs to be reloaded."
         YouTubePotResult? potResult = null;
+        var potAttempted = false;
         if (effectiveProfile.UsePot && _pot is not null && !string.IsNullOrEmpty(contentBinding))
         {
+            potAttempted = true;
             potResult = await _pot.GetPoTokenAsync(
                 new(contentBinding, videoId, effectiveProfile.ClientName,
                     effectiveProfile.ClientVersion, visitorData), ct);
@@ -250,7 +276,8 @@ public sealed class YouTubeClient(
 
         if (playability.Kind == YouTubePlayabilityKind.Ok)
         {
-            if (poToken is null && profile.UsePot && _pot is not null && !string.IsNullOrEmpty(contentBinding))
+            if (!potAttempted && poToken is null && profile.UsePot && _pot is not null &&
+                !string.IsNullOrEmpty(contentBinding))
             {
                 potResult = await _pot.GetPoTokenAsync(
                     new(contentBinding, videoId, effectiveProfile.ClientName,
@@ -463,11 +490,25 @@ public sealed class YouTubeClient(
             : new Uri(new Uri("https://www.youtube.com"), playerUrl).AbsoluteUri;
         if (_playerJsCache.TryGetValue(resolved, out var cached))
             return cached;
-        using var response = await http.GetAsync(resolved, ct);
-        response.EnsureSuccessStatusCode();
-        var js = await response.Content.ReadAsStringAsync(ct);
-        _playerJsCache.TryAdd(resolved, js);
-        return js;
+
+        // Concurrent extractions for the same player share one download instead of each fetching
+        // the multi-megabyte player script.
+        var gate = _playerJsGates.GetOrAdd(resolved, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            if (_playerJsCache.TryGetValue(resolved, out cached))
+                return cached;
+            using var response = await http.GetAsync(resolved, ct);
+            response.EnsureSuccessStatusCode();
+            var js = await response.Content.ReadAsStringAsync(ct);
+            _playerJsCache.TryAdd(resolved, js);
+            return js;
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 
     private async Task<int?> TryGetSignatureTimestampAsync(string? playerUrl, CancellationToken ct)
@@ -475,13 +516,17 @@ public sealed class YouTubeClient(
         if (string.IsNullOrEmpty(playerUrl))
             return null;
         if (_signatureTimestampCache.TryGetValue(playerUrl, out var cached))
-            return cached;
+            return cached == NoSignatureTimestamp ? null : cached;
         try
         {
             var playerJs = await GetPlayerJsAsync(playerUrl, ct);
             var match = SignatureTimestampRegex.Match(playerJs);
             if (!match.Success || !int.TryParse(match.Groups[1].Value, out var sts))
+            {
+                _signatureTimestampCache[playerUrl] = NoSignatureTimestamp;
                 return null;
+            }
+
             _signatureTimestampCache[playerUrl] = sts;
             return sts;
         }

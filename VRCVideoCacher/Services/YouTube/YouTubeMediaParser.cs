@@ -48,9 +48,10 @@ public static class YouTubeMediaParser
             if (hasDrm)
                 continue;
 
+            var parsedMime = ParseMime(stream["mimeType"]?.Value<string>());
             var url = ResolveFormatUrl(stream, options);
             if (!string.IsNullOrEmpty(url))
-                formats.Add(CreateFormat(stream, options, url, "https", null));
+                formats.Add(CreateFormat(stream, options, url, "https", null, parsedMime));
 
             if (!options.IncludeSabr || !options.Profile.SupportsSabr || string.IsNullOrEmpty(sabrUrl) ||
                 string.IsNullOrEmpty(ustreamerConfig))
@@ -58,8 +59,8 @@ public static class YouTubeMediaParser
             if (stream["captionTrack"] is not null)
                 continue;
 
-            var acodec = stream["acodec"]?.Value<string>() ?? MimeCodecs(stream["mimeType"]?.Value<string>()).Audio ?? "none";
-            var vcodec = stream["vcodec"]?.Value<string>() ?? MimeCodecs(stream["mimeType"]?.Value<string>()).Video ?? "none";
+            var acodec = stream["acodec"]?.Value<string>() ?? parsedMime.Audio ?? "none";
+            var vcodec = stream["vcodec"]?.Value<string>() ?? parsedMime.Video ?? "none";
             var hasVideo = !string.Equals(vcodec, "none", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(vcodec);
             var hasAudio = !string.Equals(acodec, "none", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(acodec);
             if (hasVideo && hasAudio)
@@ -85,7 +86,7 @@ public static class YouTubeMediaParser
                 LiveStatus = liveStatus,
                 VideoId = videoId
             };
-            formats.Add(CreateFormat(stream, options, sabrUrl, "sabr", sabr));
+            formats.Add(CreateFormat(stream, options, sabrUrl, "sabr", sabr, parsedMime));
         }
 
         var thumbnails = videoDetails?["thumbnail"]?["thumbnails"] as JArray;
@@ -129,11 +130,11 @@ public static class YouTubeMediaParser
     }
 
     private static YouTubeFormat CreateFormat(JObject raw, YouTubeFormatParseOptions options, string? url,
-        string protocol, YouTubeSabrConfig? sabr)
+        string protocol, YouTubeSabrConfig? sabr,
+        (string? Ext, string? Container, string? Video, string? Audio, bool IsVideoOnly, bool IsAudioOnly) parsedMime)
     {
         var itag = ParseInt(raw["itag"]) ?? 0;
         var mime = raw["mimeType"]?.Value<string>();
-        var parsedMime = ParseMime(mime);
         var audioTrack = raw["audioTrack"] as JObject;
         var trackId = audioTrack?["id"]?.Value<string>();
         var language = string.IsNullOrEmpty(trackId) ? null : trackId.Split('.')[0];
@@ -209,8 +210,9 @@ public static class YouTubeMediaParser
             var cipher = raw["signatureCipher"]?.Value<string>() ?? raw["cipher"]?.Value<string>();
             if (string.IsNullOrEmpty(cipher))
                 return null;
-            var cipherUrl = YouTubeUrlHelpers.ParseSignatureCipherUrl(cipher);
-            var encrypted = YouTubeUrlHelpers.ParseSignatureCipherEncryptedSignature(cipher);
+            var cipherValues = YouTubeUrlHelpers.ParseQuery(cipher);
+            var cipherUrl = cipherValues.GetValueOrDefault("url");
+            var encrypted = cipherValues.GetValueOrDefault("s");
             if (string.IsNullOrEmpty(cipherUrl) || string.IsNullOrEmpty(encrypted))
                 return null;
 
@@ -220,7 +222,7 @@ public static class YouTubeMediaParser
             var signature = YouTubeUrlHelpers.SolveSignature(encrypted, sigFunction);
             if (signature is null)
                 return null;
-            var sp = YouTubeUrlHelpers.ParseSignatureCipherParameter(cipher);
+            var sp = cipherValues.GetValueOrDefault("sp") ?? "signature";
             url = cipherUrl + (cipherUrl.Contains('?') ? "&" : "?") + $"{sp}={signature}";
         }
 
@@ -301,12 +303,6 @@ public static class YouTubeMediaParser
             video, audio, video is not null && audio is null, audio is not null && video is null);
     }
 
-    private static (string? Video, string? Audio) MimeCodecs(string? mime)
-    {
-        var parsed = ParseMime(mime);
-        return (parsed.Video, parsed.Audio);
-    }
-
     private static bool IsAudioCodec(string codec) =>
         codec.StartsWith("mp4a", StringComparison.OrdinalIgnoreCase) ||
         codec.StartsWith("opus", StringComparison.OrdinalIgnoreCase) ||
@@ -325,18 +321,20 @@ public static class YouTubeMediaParser
     {
         if (token is null || token.Type == JTokenType.Null)
             return null;
-        if (int.TryParse(token.ToString(), out var parsed))
+        var text = token.ToString();
+        if (int.TryParse(text, out var parsed))
             return parsed;
-        return double.TryParse(token.ToString(), out var d) ? (int)d : null;
+        return double.TryParse(text, out var d) ? (int)d : null;
     }
 
     private static long? ParseLong(JToken? token)
     {
         if (token is null || token.Type == JTokenType.Null)
             return null;
-        if (long.TryParse(token.ToString(), out var parsed))
+        var text = token.ToString();
+        if (long.TryParse(text, out var parsed))
             return parsed;
-        return double.TryParse(token.ToString(), out var d) ? (long)d : null;
+        return double.TryParse(text, out var d) ? (long)d : null;
     }
 
     private static double? ParseDouble(JToken? token)

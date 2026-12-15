@@ -113,13 +113,14 @@ internal sealed class SabrClient(
 
     private readonly TrackState _audio = new(source.AudioFormat, false);
     private readonly TrackState _video = new(source.VideoFormat, true);
+    private TrackState[]? _tracks;
 
     // Everything the server can invalidate mid-stream. The formats and all per-track progress survive
     // a reload — only the session's addressing changes — so a reload costs one extraction, not a restart.
     private string _url = source.AbrStreamingUrl;
-    private string _ustreamerConfig = source.UstreamerConfig;
+    private byte[] _ustreamerConfig = Base64Url(source.UstreamerConfig);
     private ClientInfo _clientInfo = source.ClientInfo;
-    private string? _poToken = source.PoToken;
+    private byte[]? _poToken = source.PoToken is null ? null : Base64Url(source.PoToken);
 
     private byte[]? _playbackCookie;
     private long _playerTimeMs;
@@ -174,7 +175,7 @@ internal sealed class SabrClient(
     /// fragments directly instead of piping them through ffmpeg — the segment boundaries are then
     /// correct by construction rather than something we have to predict.
     /// </summary>
-    public Func<SabrSegment, byte[], Task>? OnFragment { get; init; }
+    public Func<SabrSegment, ReadOnlyMemory<byte>, Task>? OnFragment { get; init; }
 
     /// <summary>
     /// Fetches the video from <paramref name="startTimeMs"/> to the end, writing each track's fMP4
@@ -326,12 +327,14 @@ internal sealed class SabrClient(
     /// The index (sidx for fMP4, Cues for WebM) rides at the head of a track — either in the init
     /// segment or at the front of the first media fragment — so offer it both before giving up.
     /// </summary>
-    private Action<byte[], bool> MakeIndexHandler(TrackState track, TaskCompletionSource<SegmentIndex> target,
-        string name) =>
+    private Action<ReadOnlyMemory<byte>, bool> MakeIndexHandler(TrackState track,
+        TaskCompletionSource<SegmentIndex> target, string name) =>
         (data, isLastChance) =>
         {
+            if (target.Task.IsCompleted)
+                return;
             var total = track.EndTimeMs > 0 ? track.EndTimeMs : DurationMs;
-            if (SegmentIndex.TryParse(data, total) is { } index)
+            if (SegmentIndex.TryParse(data.Span, total) is { } index)
             {
                 log.Information("{Track} index: {Count} fragments, {Duration:0.0}s",
                     name, index.Count, index.TotalDurationMs / 1000.0);
@@ -515,9 +518,9 @@ internal sealed class SabrClient(
 
         var refreshed = await reloadAsync(ct);
         _url = refreshed.AbrStreamingUrl;
-        _ustreamerConfig = refreshed.UstreamerConfig;
+        _ustreamerConfig = Base64Url(refreshed.UstreamerConfig);
         _clientInfo = refreshed.ClientInfo;
-        _poToken = refreshed.PoToken;
+        _poToken = refreshed.PoToken is null ? null : Base64Url(refreshed.PoToken);
         // The cookie belongs to the old session; the new player response will issue another.
         _playbackCookie = null;
         // Ad/session context ids are scoped to the old session — drop them on reload.
@@ -573,13 +576,13 @@ internal sealed class SabrClient(
                 // our preferred formats entirely. The HDR flag must match the itag we're asking for.
                 MediaCapabilities = source.SendMediaCapabilities ? new MediaCapabilities(source.Hdr) : null
             },
-            VideoPlaybackUstreamerConfig = Base64Url(_ustreamerConfig),
+            VideoPlaybackUstreamerConfig = _ustreamerConfig,
             PreferredAudioFormatIds = [source.AudioFormat],
             PreferredVideoFormatIds = [source.VideoFormat],
             StreamerContext = new()
             {
                 ClientInfo = _clientInfo,
-                PoToken = _poToken is null ? null : Base64Url(_poToken),
+                PoToken = _poToken,
                 PlaybackCookie = _playbackCookie,
                 // Echo back the ad/session contexts the server is waiting on, plus any it wants that we
                 // haven't received the value for yet.
@@ -719,7 +722,7 @@ internal sealed class SabrClient(
         (Tracks.All(t => t.LastSequence >= t.TotalSegments) ||
          Tracks.All(t => t.EndTimeMs > 0 && _playerTimeMs >= t.EndTimeMs));
 
-    private TrackState[] Tracks => [_audio, _video];
+    private TrackState[] Tracks => _tracks ??= [_audio, _video];
 
     private TrackState? TrackFor(FormatId? formatId) =>
         _audio.FormatId.Matches(formatId) ? _audio :
@@ -738,10 +741,10 @@ internal sealed class SabrClient(
 
         public Stream Output = Stream.Null;
         public Action<SabrSegment>? OnSegment;
-        public Func<SabrSegment, byte[], Task>? OnFragment;
+        public Func<SabrSegment, ReadOnlyMemory<byte>, Task>? OnFragment;
 
         /// <summary>(bytes, isLastChance) — offered the head of the track until the index turns up.</summary>
-        public Action<byte[], bool>? OnIndexCandidate;
+        public Action<ReadOnlyMemory<byte>, bool>? OnIndexCandidate;
 
         public long TotalSegments;
         public long EndTimeMs;
@@ -787,38 +790,47 @@ internal sealed class SabrClient(
 
     private sealed class PartialSegment(TrackState track, MediaHeader header)
     {
-        private readonly MemoryStream _data = new();
+        private const int MaxPreallocateBytes = 8 * 1024 * 1024;
+        private readonly MemoryStream _data = new(InitialCapacity(header.ContentLength));
+
+        private static int InitialCapacity(long? contentLength) =>
+            contentLength is { } length && length > 0
+                ? (int)Math.Min(length, MaxPreallocateBytes)
+                : 0;
 
         public void Append(ReadOnlyMemory<byte> chunk) => _data.Write(chunk.Span);
 
         /// <summary>Writes the completed fragment to the track's stream. False if it was a duplicate.</summary>
         public async Task<bool> CommitAsync(CancellationToken ct)
         {
-            if (header.ContentLength is { } expected && _data.Length != expected)
+            var length = (int)_data.Length;
+            if (header.ContentLength is { } expected && length != expected)
                 throw new SabrException(
-                    $"Segment {header.SequenceNumber} truncated: expected {expected} bytes, got {_data.Length}");
+                    $"Segment {header.SequenceNumber} truncated: expected {expected} bytes, got {length}");
 
             if (track.AlreadyHave(header))
                 return false;
+
+            var data = _data.TryGetBuffer(out var buffer)
+                ? new ReadOnlyMemory<byte>(buffer.Array!, buffer.Offset, length)
+                : new ReadOnlyMemory<byte>(_data.ToArray());
 
             // The index rides at the head of the track: NOT inside the init segment (ftyp+moov) but
             // immediately after it, at the front of the first media fragment. Offer both before giving
             // up, and do it before the bytes reach ffmpeg, which strips the index when it re-fragments.
             if (header.IsInitSegment || header.SequenceNumber <= 1)
-                track.OnIndexCandidate?.Invoke(_data.ToArray(), !header.IsInitSegment);
+                track.OnIndexCandidate?.Invoke(data, !header.IsInitSegment);
 
+            var segment = new SabrSegment(track.IsVideo, header.SequenceNumber, header.StartMs, header.DurationMs,
+                header.IsInitSegment);
             if (track.OnFragment is { } onFragment)
-                await onFragment(
-                    new(track.IsVideo, header.SequenceNumber, header.StartMs, header.DurationMs,
-                        header.IsInitSegment),
-                    _data.ToArray());
+                await onFragment(segment, data);
 
-            _data.Position = 0;
-            await _data.CopyToAsync(track.Output, ct);
+            if (!ReferenceEquals(track.Output, Stream.Null))
+                await track.Output.WriteAsync(data, ct);
             track.Record(header);
-            track.BytesWritten += _data.Length;
-            track.OnSegment?.Invoke(new(
-                track.IsVideo, header.SequenceNumber, header.StartMs, header.DurationMs, header.IsInitSegment));
+            track.BytesWritten += length;
+            track.OnSegment?.Invoke(segment);
             return true;
         }
     }
