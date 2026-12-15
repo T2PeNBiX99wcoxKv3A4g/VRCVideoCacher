@@ -166,6 +166,13 @@ public sealed class CookieStore : IAsyncDisposable
                     Log.Warning(ex, "Could not save the migrated cookie store to {Path}", StorePath);
                 }
             }
+            else if (entries is not null && LegacyPlaintextPath is { } staleLegacy && File.Exists(staleLegacy))
+            {
+                // The encrypted store is in use; never leave a plaintext second copy of the session behind.
+                var removed = Try.Run(() => File.Delete(staleLegacy)).IsSuccess;
+                if (removed)
+                    Log.Information("Removed legacy plaintext cookie file {Path}; encrypted store is in use", staleLegacy);
+            }
 
             return entries is not null;
         }

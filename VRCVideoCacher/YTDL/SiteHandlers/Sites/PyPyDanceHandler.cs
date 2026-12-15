@@ -18,19 +18,16 @@ public class PyPyDanceHandler : Handler<PyPyDanceHandler>
     {
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Head, url);
-            using var result = await HttpUtil.HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-            var videoUrl = result.RequestMessage?.RequestUri?.ToString();
-            if (!result.IsSuccessStatusCode || string.IsNullOrEmpty(videoUrl) ||
-                !ProcessArgs.TryCanonicalizeUrl(videoUrl, out var canonical) ||
-                !Uri.TryCreate(canonical, UriKind.Absolute, out var finalUri) ||
-                (finalUri.Scheme != Uri.UriSchemeHttp && finalUri.Scheme != Uri.UriSchemeHttps))
+            // HttpClient refuses to follow the api.pypy.dance https -> http CDN redirect, so walk it
+            // manually and validate every hop before using it.
+            var finalUri = await FollowRedirectsAsync(url);
+            if (finalUri is null)
             {
-                Log.Error("Failed to get video ID from PypyDance URL: {Url} Response: {Response}", url,
-                    result.StatusCode);
+                Log.Error("Failed to get video ID from PypyDance URL: {Url}", url);
                 return null;
             }
 
+            var canonical = finalUri.AbsoluteUri;
             var fileName = Path.GetFileName(finalUri.LocalPath);
             var videoId = !fileName.Contains('.') ? fileName : fileName.Split('.')[0];
 
@@ -53,5 +50,35 @@ public class PyPyDanceHandler : Handler<PyPyDanceHandler>
             Log.Error("Failed to get video ID from PypyDance URL: {Url}", url);
             return null;
         }
+    }
+
+    private async Task<Uri?> FollowRedirectsAsync(string url)
+    {
+        var current = new Uri(url);
+        for (var hop = 0; hop <= 5; hop++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, current);
+            using var result = await HttpUtil.HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            if ((int)result.StatusCode is >= 300 and < 400 && result.Headers.Location is { } location)
+            {
+                var next = location.IsAbsoluteUri ? location : new Uri(current, location);
+                if (!ProcessArgs.TryCanonicalizeUrl(next.OriginalString, out var canonical) ||
+                    !Uri.TryCreate(canonical, UriKind.Absolute, out var nextUri) ||
+                    (nextUri.Scheme != Uri.UriSchemeHttp && nextUri.Scheme != Uri.UriSchemeHttps) ||
+                    !string.IsNullOrEmpty(nextUri.UserInfo))
+                {
+                    Log.Warning("Ignoring unsafe PypyDance redirect target from {Url}", current);
+                    return null;
+                }
+
+                current = nextUri;
+                continue;
+            }
+
+            return result.IsSuccessStatusCode ? current : null;
+        }
+
+        Log.Warning("Too many redirects while resolving PypyDance URL {Url}", url);
+        return null;
     }
 }

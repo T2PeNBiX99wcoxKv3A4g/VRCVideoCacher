@@ -300,6 +300,22 @@ public sealed class CookieStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task ValidEncryptedStoreRemovesStalePlaintextFile()
+    {
+        await using (var writer = CreateStore())
+        {
+            await writer.ReplaceFromNetscapeAsync(SampleNetscape);
+            Assert.True(await writer.FlushAsync());
+        }
+
+        await File.WriteAllTextAsync(_legacyPath, SampleNetscape);
+        await using var store = CreateStore(legacyPath: _legacyPath);
+        Assert.True(await store.LoadAsync());
+        Assert.Equal(3, store.Cookies.Length);
+        Assert.False(File.Exists(_legacyPath));
+    }
+
+    [Fact]
     public async Task DebouncedSaveWritesAfterChange()
     {
         await using var store = CreateStore(saveDebounce: TimeSpan.FromMilliseconds(40));
