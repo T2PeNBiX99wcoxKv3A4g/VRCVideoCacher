@@ -16,8 +16,6 @@ public class ApiController : WebApiController
 {
     private static readonly ILogger Log = Program.Logger.ForContext<ApiController>();
 
-    private static int YoutubePrefetchMaxRetries => VvcConfigService.Instance.CurrentConfig.RetryCount;
-
     [Route(HttpVerbs.Post, "/youtube-cookies")]
     [PublicAPI]
     public async Task ReceiveYoutubeCookies()
@@ -46,18 +44,50 @@ public class ApiController : WebApiController
             Log.Warning("Config is NOT set to use cookies from browser extension.");
     }
 
-    private static string FilterCookies(string cookies)
+    internal static string FilterCookies(string cookies)
     {
-        var lines = cookies.Split('\n');
-        var filtered = lines.Where(line =>
+        if (cookies.Length == 0)
+            return string.Empty;
+
+        var builder = new StringBuilder(cookies.Length);
+        var first = true;
+        var start = 0;
+        while (true)
         {
-            var parts = line.Split('\t');
-            // Netscape cookie format: domain flag path secure expiration name value
-            // Skip lines where the cookie name (index 5) starts with "ST-"
-            // Breaks YT cookie checks otherwise, seems to be a mostly firefox issue.
-            return parts.Length < 6 || !parts[5].StartsWith("ST-", StringComparison.Ordinal);
-        });
-        return string.Join('\n', filtered);
+            var end = cookies.IndexOf('\n', start);
+            var line = end < 0 ? cookies.AsSpan(start) : cookies.AsSpan(start, end - start);
+            if (!IsStCookieLine(line))
+            {
+                if (!first)
+                    builder.Append('\n');
+                builder.Append(line);
+                first = false;
+            }
+
+            if (end < 0)
+                break;
+            start = end + 1;
+        }
+
+        return builder.ToString();
+    }
+
+    // Netscape cookie format: domain flag path secure expiration name value
+    // Skip lines where the cookie name (index 5) starts with "ST-"
+    // Breaks YT cookie checks otherwise, seems to be a mostly firefox issue.
+    private static bool IsStCookieLine(ReadOnlySpan<char> line)
+    {
+        var fields = 0;
+        for (var i = 0; i < line.Length; i++)
+        {
+            if (line[i] != '\t')
+                continue;
+            fields++;
+            if (fields == 5)
+                return line[(i + 1)..].StartsWith("ST-", StringComparison.Ordinal);
+        }
+
+        return false;
     }
 
     [Route(HttpVerbs.Get, "/getvideo")]
@@ -78,19 +108,21 @@ public class ApiController : WebApiController
 
         Log.Information("Request URL: {Url}", requestUrl);
 
-        if (requestUrl.StartsWith("https://eu2.vrdancing.club/weekend/") && ConfigManager.Instance.Config.RedirectVRDancing)
+        var config = ConfigManager.Instance.Config;
+
+        if (requestUrl.StartsWith("https://eu2.vrdancing.club/weekend/") && config.RedirectVRDancing)
         {
             await HttpContext.SendStringAsync(requestUrl.Replace("eu2", "na2"), "text/plain", Encoding.UTF8);
             return;
         }
 
-        if (ConfigManager.Instance.Config.BlockedUrls.Any(blockedUrl => requestUrl.StartsWith(blockedUrl)))
+        if (IsBlockedUrl(requestUrl, config.BlockedUrls))
         {
             Log.Warning("URL Is Blocked: {Url}", requestUrl);
-            requestUrl = ConfigManager.Instance.Config.BlockRedirect;
+            requestUrl = config.BlockRedirect;
         }
 
-        foreach (var (redirectUrl, redirectTo) in ConfigManager.Instance.Config.RedirectUrls)
+        foreach (var (redirectUrl, redirectTo) in config.RedirectUrls)
         {
             if (!requestUrl.StartsWith(redirectUrl)) continue;
             Log.Information("URL Is Redirected: {Url}", requestUrl);
@@ -131,7 +163,7 @@ public class ApiController : WebApiController
             return;
         }
 
-        if (requestUrl.StartsWith(ConfigManager.Instance.Config.YtdlpWebServerUrl))
+        if (requestUrl.StartsWith(config.YtdlpWebServerUrl))
         {
             Log.Information("URL Is Local Cache: Return.");
             await HttpContext.SendStringAsync(requestUrl, "text/plain", Encoding.UTF8);
@@ -158,7 +190,7 @@ public class ApiController : WebApiController
         if (isCached)
         {
             File.SetLastWriteTimeUtc(filePath, DateTime.UtcNow);
-            var url = $"{ConfigManager.Instance.Config.YtdlpWebServerUrl}/{fileName}";
+            var url = $"{config.YtdlpWebServerUrl}/{fileName}";
             Log.Information("Responding with Cached URL: {Url}", url);
             await HttpContext.SendStringAsync(url, "text/plain", Encoding.UTF8);
             return;
@@ -180,7 +212,7 @@ public class ApiController : WebApiController
             return;
         }
 
-        if (ConfigManager.Instance.Config.CacheOnly)
+        if (config.CacheOnly)
         {
             Log.Information("Cache Only Mode Enabled: Bypassing.");
             await HttpContext.SendStringAsync(string.Empty, "text/plain", Encoding.UTF8);
@@ -220,7 +252,7 @@ public class ApiController : WebApiController
                     Log.Information("Responding with NicoNico HLS restream URL: {Url}", streamUrl);
                     await HttpContext.SendStringAsync(streamUrl, "text/plain", Encoding.UTF8);
 
-                    if (!NicoVideoApiService.Instance.IsValidLiveId(videoInfo.VideoId) && ConfigManager.Instance.Config.CacheNicoVideo)
+                    if (!NicoVideoApiService.Instance.IsValidLiveId(videoInfo.VideoId) && config.CacheNicoVideo)
                         VideoDownloader.Instance.QueueDownload(videoInfo);
 
                     return;
@@ -239,7 +271,7 @@ public class ApiController : WebApiController
                 return;
             }
 
-            if (ConfigManager.Instance.Config.CacheNicoVideo)
+            if (config.CacheNicoVideo)
             {
                 Log.Information("NicoNico requested, downloading and waiting for cache for {VideoId}...",
                     videoInfo.VideoId);
@@ -248,7 +280,7 @@ public class ApiController : WebApiController
                 if (downloaded && isCached)
                 {
                     File.SetLastWriteTimeUtc(filePath, DateTime.UtcNow);
-                    var url = $"{ConfigManager.Instance.Config.YtdlpWebServerUrl}/{fileName}";
+                    var url = $"{config.YtdlpWebServerUrl}/{fileName}";
                     Log.Information("Responding with Cached NicoNico URL: {Url}", url);
                     await HttpContext.SendStringAsync(url, "text/plain", Encoding.UTF8);
                     return;
@@ -278,7 +310,7 @@ public class ApiController : WebApiController
         // built-in player (avpro=false) can't, so it must take the legacy direct-URL path below instead.
         // When off ("legacy-first"), skip this and let the legacy path run first; SABR-only videos still
         // fall back to SABR via the rescue below.
-        if (ConfigManager.Instance.Config.SabrPreferStreaming && avPro && videoInfo.UrlType == UrlType.YouTube)
+        if (config.SabrPreferStreaming && avPro && videoInfo.UrlType == UrlType.YouTube)
         {
             var forcedUrl = await SabrRestreamService.TryGetRestreamUrlAsync(videoInfo);
             if (!string.IsNullOrEmpty(forcedUrl))
@@ -289,8 +321,8 @@ public class ApiController : WebApiController
                 // downloading it again would fetch the same video twice.
                 // Never queue a livestream: it has no end, and the download worker is a single serial
                 // thread, so one live job blocks every other cache download indefinitely.
-                if (ConfigManager.Instance.Config.CacheYouTube && !SabrRestreamService.CacheConverges
-                                                      && !SabrRestreamService.IsLiveSession(videoInfo.VideoId))
+                if (config.CacheYouTube && !SabrRestreamService.CacheConverges
+                                        && !SabrRestreamService.IsLiveSession(videoInfo.VideoId))
                     VideoDownloader.Instance.QueueDownload(videoInfo);
                 return;
             }
@@ -334,7 +366,7 @@ public class ApiController : WebApiController
                         await HttpContext.SendStringAsync(restreamUrl, "text/plain", Encoding.UTF8);
                         // Still cache in the background so the next play is a direct cache hit — unless it
                         // is a live broadcast, which can never be "fully" downloaded.
-                        if (ConfigManager.Instance.Config.CacheYouTube && !SabrRestreamService.IsLiveSession(videoInfo.VideoId))
+                        if (config.CacheYouTube && !SabrRestreamService.IsLiveSession(videoInfo.VideoId))
                             VideoDownloader.Instance.QueueDownload(videoInfo);
                         return;
                     }
@@ -354,14 +386,15 @@ public class ApiController : WebApiController
             videoInfo.VideoUrl.StartsWith("https://manifest.googlevideo.com") ||
             videoInfo.VideoUrl.Contains("googlevideo.com"))
         {
-            var isPrefetchSuccessful = await VideoTools.Instance.Prefetch(response, YoutubePrefetchMaxRetries);
+            var prefetchRetries = VvcConfigService.Instance.CurrentConfig.RetryCount;
+            var isPrefetchSuccessful = await VideoTools.Instance.Prefetch(response, prefetchRetries);
 
             if (!isPrefetchSuccessful && avPro)
             {
                 Log.Warning("Prefetch failed with AVPro, retrying without AVPro.");
                 avPro = false;
                 (response, _) = await VideoId.Instance.GetUrl(videoInfo, avPro);
-                await VideoTools.Instance.Prefetch(response, YoutubePrefetchMaxRetries);
+                await VideoTools.Instance.Prefetch(response, prefetchRetries);
             }
         }
 
@@ -369,7 +402,7 @@ public class ApiController : WebApiController
         await HttpContext.SendStringAsync(response, "text/plain", Encoding.UTF8);
 
         // Don't attempt to cache if its a livestream
-        if (videoInfo.VideoId.Equals("live"))
+        if (videoInfo.VideoId == "live")
             return;
 
         // check if file is cached again to handle race condition
@@ -379,12 +412,20 @@ public class ApiController : WebApiController
         // never ends, so it can never become a cache file.
         (isCached, _, _) = GetCachedFile(videoInfo.VideoId, avPro);
         if (success && !isCached && !DirectStreamProbe.IsDirectStreamUrl(videoInfo.VideoUrl) && (
-            videoInfo.UrlType == UrlType.YouTube && ConfigManager.Instance.Config.CacheYouTube ||
-            videoInfo.UrlType == UrlType.PyPyDance && ConfigManager.Instance.Config.CachePyPyDance ||
-            videoInfo.UrlType == UrlType.VRDancing && ConfigManager.Instance.Config.CacheVrDancing ||
-            videoInfo.UrlType == UrlType.NicoVideo && ConfigManager.Instance.Config.CacheNicoVideo ||
-            videoInfo.UrlType == UrlType.Other && ConfigManager.Instance.Config.CacheGeneric))
+            videoInfo.UrlType == UrlType.YouTube && config.CacheYouTube ||
+            videoInfo.UrlType == UrlType.PyPyDance && config.CachePyPyDance ||
+            videoInfo.UrlType == UrlType.VRDancing && config.CacheVrDancing ||
+            videoInfo.UrlType == UrlType.NicoVideo && config.CacheNicoVideo ||
+            videoInfo.UrlType == UrlType.Other && config.CacheGeneric))
             VideoDownloader.Instance.QueueDownload(videoInfo);
+    }
+
+    private static bool IsBlockedUrl(string requestUrl, string[] blockedUrls)
+    {
+        foreach (var blockedUrl in blockedUrls)
+            if (requestUrl.StartsWith(blockedUrl))
+                return true;
+        return false;
     }
 
     /// <summary>
@@ -399,23 +440,24 @@ public class ApiController : WebApiController
         await HttpContext.SendStringAsync("Video unavailable.", "text/plain", Encoding.UTF8);
     }
 
-    private static (bool isCached, string filePath, string fileName) GetCachedFile(string videoId, bool avPro)
+    internal static (bool isCached, string filePath, string fileName) GetCachedFile(string videoId, bool avPro)
     {
+        var cachePath = CacheManager.Instance.CachePath;
         if (avPro)
         {
             var mkvName = $"{videoId}.mkv";
-            var mkvPath = Path.Join(CacheManager.Instance.CachePath, mkvName);
+            var mkvPath = Path.Join(cachePath, mkvName);
             if (File.Exists(mkvPath))
                 return (true, mkvPath, mkvName);
 
             var webmName = $"{videoId}.webm";
-            var webmPath = Path.Join(CacheManager.Instance.CachePath, webmName);
+            var webmPath = Path.Join(cachePath, webmName);
             if (File.Exists(webmPath))
                 return (true, webmPath, webmName);
         }
 
         var mp4Name = $"{videoId}.mp4";
-        var mp4Path = Path.Join(CacheManager.Instance.CachePath, mp4Name);
+        var mp4Path = Path.Join(cachePath, mp4Name);
         return (File.Exists(mp4Path), mp4Path, mp4Name);
     }
 }

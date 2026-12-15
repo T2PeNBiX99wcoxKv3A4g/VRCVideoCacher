@@ -95,8 +95,9 @@ public partial class MainWindow : Window
         // Delay slightly to let the main window fully render
         await Task.Delay(500);
 
-        if (!ConfigManager.Instance.Config.YtdlpUseCookies ||
-            ConfigManager.Instance.Config.CookieSetupCompleted ||
+        var config = ConfigManager.Instance.Config;
+        if (!config.YtdlpUseCookies ||
+            config.CookieSetupCompleted ||
             Program.IsCookiesEnabledAndValid())
             return;
 

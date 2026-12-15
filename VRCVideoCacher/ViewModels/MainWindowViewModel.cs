@@ -10,6 +10,10 @@ public partial class MainWindowViewModel : ViewModelBase
 {
     private const string StatusNormalColor = "#CCCCCC";
     private const string StatusWarningColor = "#FFB74D";
+    private static readonly string[] SizeSuffixes = ["B", "KB", "MB", "GB", "TB"];
+
+    private int _statusUpdateScheduled;
+    private int _cacheStatusScheduled;
 
     [ObservableProperty] public partial ViewModelBase CurrentView { get; set; }
 
@@ -52,7 +56,7 @@ public partial class MainWindowViewModel : ViewModelBase
         CurrentView = Dashboard;
 
         // Subscribe to cache changes for status bar
-        CacheManager.OnCacheChanged += (_, _) => UpdateCacheStatus();
+        CacheManager.OnCacheChanged += (_, _) => ScheduleCacheStatusUpdate();
         UpdateCacheStatus();
 
         // Live activity status (downloads, streaming, provisioning, warnings).
@@ -63,31 +67,48 @@ public partial class MainWindowViewModel : ViewModelBase
         Localizer.LanguageChanged += (_, _) => OnStatusChanged();
     }
 
-    private void OnStatusChanged()
+    private void ScheduleCacheStatusUpdate()
     {
+        if (Interlocked.Exchange(ref _cacheStatusScheduled, 1) != 0)
+            return;
         Dispatcher.UIThread.Post(() =>
         {
-            var snapshot = StatusService.Current;
-            if (!snapshot.IsBusy)
-            {
-                StatusText = Localizer.Get("ServerRunning");
-                StatusColor = StatusNormalColor;
-                StatusShowBar = false;
-                StatusIndeterminate = false;
-                StatusProgress = 0;
-                return;
-            }
-
-            var text = snapshot.Text;
-            if (snapshot.ExtraCount > 0)
-                text += string.Format(Localizer.Get("StatusMore"), snapshot.ExtraCount);
-
-            StatusText = text;
-            StatusColor = snapshot.Level == StatusLevel.Warning ? StatusWarningColor : StatusNormalColor;
-            StatusShowBar = snapshot.ShowBar;
-            StatusIndeterminate = snapshot.Indeterminate;
-            StatusProgress = snapshot.Progress;
+            Interlocked.Exchange(ref _cacheStatusScheduled, 0);
+            UpdateCacheStatus();
         });
+    }
+
+    private void OnStatusChanged()
+    {
+        // Progress reports can fire rapidly; keep at most one pending status-bar update.
+        if (Interlocked.Exchange(ref _statusUpdateScheduled, 1) != 0)
+            return;
+        Dispatcher.UIThread.Post(ApplyStatusSnapshot);
+    }
+
+    private void ApplyStatusSnapshot()
+    {
+        Interlocked.Exchange(ref _statusUpdateScheduled, 0);
+        var snapshot = StatusService.Current;
+        if (!snapshot.IsBusy)
+        {
+            StatusText = Localizer.Get("ServerRunning");
+            StatusColor = StatusNormalColor;
+            StatusShowBar = false;
+            StatusIndeterminate = false;
+            StatusProgress = 0;
+            return;
+        }
+
+        var text = snapshot.Text;
+        if (snapshot.ExtraCount > 0)
+            text += string.Format(Localizer.Get("StatusMore"), snapshot.ExtraCount);
+
+        StatusText = text;
+        StatusColor = snapshot.Level == StatusLevel.Warning ? StatusWarningColor : StatusNormalColor;
+        StatusShowBar = snapshot.ShowBar;
+        StatusIndeterminate = snapshot.Indeterminate;
+        StatusProgress = snapshot.Progress;
     }
 
     private void UpdateCacheStatus()
@@ -106,11 +127,11 @@ public partial class MainWindowViewModel : ViewModelBase
 
     private static string FormatSize(long bytes)
     {
-        string[] suffixes = ["B", "KB", "MB", "GB", "TB"];
         if (bytes == 0) return "0 B";
         var mag = (int)Math.Log(bytes, 1024);
+        mag = Math.Min(mag, SizeSuffixes.Length - 1);
         var adjustedSize = bytes / Math.Pow(1024, mag);
-        return $"{adjustedSize:N2} {suffixes[mag]}";
+        return $"{adjustedSize:N2} {SizeSuffixes[mag]}";
     }
 
     [RelayCommand]

@@ -21,6 +21,12 @@ namespace VRCVideoCacher.ViewModels;
 
 public partial class HistoryItemViewModel(History history, VideoInfoCache? meta) : ViewModelBase
 {
+    private static readonly IBrush YouTubeBrush = new SolidColorBrush(Color.Parse("#CC0000"));
+    private static readonly IBrush PyPyDanceBrush = new SolidColorBrush(Color.Parse("#4A90D9"));
+    private static readonly IBrush VRDancingBrush = new SolidColorBrush(Color.Parse("#7B68EE"));
+    private static readonly IBrush NicoVideoBrush = new SolidColorBrush(Color.Parse("#252525"));
+    private static readonly IBrush OtherBrush = new SolidColorBrush(Color.Parse("#555555"));
+
     public int Key { get; init; } = history.Key;
     public DateTime Timestamp { get; init; } = history.Timestamp.ToLocalTime();
     public string Url { get; init; } = history.Url;
@@ -29,6 +35,7 @@ public partial class HistoryItemViewModel(History history, VideoInfoCache? meta)
     public string? Author { get; private set; } = meta?.Author;
     public bool HasAuthor => !string.IsNullOrEmpty(Author);
 
+    private readonly VideoInfoCache? _meta = meta;
     private string? _title = meta?.Title;
 
     public string DisplayTitle => !string.IsNullOrEmpty(_title) ? _title : Url.Truncate(60, "...")!;
@@ -44,11 +51,11 @@ public partial class HistoryItemViewModel(History history, VideoInfoCache? meta)
 
     public IBrush TypeBadgeColor => Type switch
     {
-        UrlType.YouTube => new SolidColorBrush(Color.Parse("#CC0000")),
-        UrlType.PyPyDance => new SolidColorBrush(Color.Parse("#4A90D9")),
-        UrlType.VRDancing => new SolidColorBrush(Color.Parse("#7B68EE")),
-        UrlType.NicoVideo => new SolidColorBrush(Color.Parse("#252525")),
-        _ => new SolidColorBrush(Color.Parse("#555555"))
+        UrlType.YouTube => YouTubeBrush,
+        UrlType.PyPyDance => PyPyDanceBrush,
+        UrlType.VRDancing => VRDancingBrush,
+        UrlType.NicoVideo => NicoVideoBrush,
+        _ => OtherBrush
     };
 
     public string? ThumbnailUrl { get; private set; }
@@ -72,21 +79,26 @@ public partial class HistoryItemViewModel(History history, VideoInfoCache? meta)
     {
         if (Id != null)
         {
-            // Load from DB
-            var videoInfo = Type switch
-            {
-                UrlType.YouTube => await YouTubeMetadataService.GetVideoMetadataAsync(Id),
-                UrlType.NicoVideo => await NicoVideoApiService.Instance.GetVideoMetadataAsync(Id),
-                _ => null
-            };
+            // The initial join already loaded complete metadata for this row; avoid a second DB query.
+            var hasCompleteMeta = _meta != null &&
+                                  !string.IsNullOrEmpty(_meta.Title) &&
+                                  !string.IsNullOrEmpty(_meta.Author);
+            var videoInfo = hasCompleteMeta
+                ? _meta
+                : Type switch
+                {
+                    UrlType.YouTube => await YouTubeMetadataService.GetVideoMetadataAsync(Id),
+                    UrlType.NicoVideo => await NicoVideoApiService.Instance.GetVideoMetadataAsync(Id),
+                    _ => null
+                };
 
-            if (!string.IsNullOrEmpty(videoInfo?.Title))
+            if (!string.IsNullOrEmpty(videoInfo?.Title) && _title != videoInfo.Title)
             {
                 _title = videoInfo.Title;
                 OnPropertyChanged(nameof(DisplayTitle));
             }
 
-            if (!string.IsNullOrEmpty(videoInfo?.Author))
+            if (!string.IsNullOrEmpty(videoInfo?.Author) && Author != videoInfo.Author)
             {
                 Author = videoInfo.Author;
                 OnPropertyChanged(nameof(Author));
@@ -102,7 +114,7 @@ public partial class HistoryItemViewModel(History history, VideoInfoCache? meta)
                     _ => null
                 };
 
-            if (!string.IsNullOrEmpty(thumbnailPath))
+            if (!string.IsNullOrEmpty(thumbnailPath) && ThumbnailUrl != thumbnailPath)
             {
                 ThumbnailUrl = thumbnailPath;
                 OnPropertyChanged(nameof(ThumbnailUrl));
@@ -168,18 +180,28 @@ public partial class HistoryViewModel : ViewModelBase
         Dispatcher.UIThread.InvokeAsync(async () => await Refresh());
     }
 
+    private bool _isLoadingConfig;
+
     private void LoadFromConfig()
     {
-        var config = ConfigManager.Instance.Config;
-        MaxSize = config.HistoryMaxSize;
+        _isLoadingConfig = true;
+        try
+        {
+            MaxSize = ConfigManager.Instance.Config.HistoryMaxSize;
+        }
+        finally
+        {
+            _isLoadingConfig = false;
+        }
     }
 
     partial void OnMaxSizeChanged(int value)
     {
-        if (value <= 0)
+        if (_isLoadingConfig || value <= 0)
             return;
 
-        ConfigManager.Instance.Config.HistoryMaxSize = value;
+        var config = ConfigManager.Instance.Config;
+        config.HistoryMaxSize = value;
         ConfigManager.Instance.TrySaveConfigWithoutWait(false);
         // The list is filtered by the new cap, so reload it.
         _ = Dispatcher.UIThread.InvokeAsync(Refresh);
@@ -194,34 +216,57 @@ public partial class HistoryViewModel : ViewModelBase
     {
         FilteredHistoryItems.Clear();
 
-        var filter = SearchFilter.ToLowerInvariant().Trim();
+        var filter = SearchFilter.Trim();
         foreach (var item in HistoryItems)
-            if (string.IsNullOrEmpty(filter) ||
-                !string.IsNullOrEmpty(item.DisplayTitle) && item.DisplayTitle.ToLowerInvariant()
-                    .Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+            if (filter.Length == 0 ||
+                !string.IsNullOrEmpty(item.DisplayTitle) &&
+                item.DisplayTitle.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
                 !string.IsNullOrEmpty(item.Id) &&
-                item.Id.ToLowerInvariant().Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                item.Id.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
                 !string.IsNullOrEmpty(item.Url) &&
-                item.Url.ToLowerInvariant().Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                item.Url.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
                 !string.IsNullOrEmpty(item.Author) &&
-                item.Author.ToLowerInvariant().Contains(filter, StringComparison.OrdinalIgnoreCase))
+                item.Author.Contains(filter, StringComparison.OrdinalIgnoreCase))
                 FilteredHistoryItems.Add(item);
 
-        StatusText = string.IsNullOrEmpty(filter)
+        StatusText = filter.Length == 0
             ? string.Format(Localizer.Get("EntriesCountFormat"), HistoryItems.Count)
             : string.Format(Localizer.Get("VideosCountFormat"), FilteredHistoryItems.Count, HistoryItems.Count);
     }
 
     private bool _isLoadingMetadata;
     private readonly List<HistoryItemViewModel> _pendingMetadata = [];
+    private bool _isRefreshing;
+    private bool _refreshPending;
 
     [RelayCommand]
     private async Task Refresh()
     {
-        var fresh = (await DatabaseManager
-                .GetVideoHistoryAsCacheAsync(ConfigManager.Instance.Config.HistoryMaxSize, true))
-            .OrderByDescending(h => h.Timestamp)
-            .ToList();
+        if (_isRefreshing)
+        {
+            _refreshPending = true;
+            return;
+        }
+
+        _isRefreshing = true;
+        try
+        {
+            do
+            {
+                _refreshPending = false;
+                await RefreshCoreAsync();
+            } while (_refreshPending);
+        }
+        finally
+        {
+            _isRefreshing = false;
+        }
+    }
+
+    private async Task RefreshCoreAsync()
+    {
+        var fresh = await DatabaseManager
+            .GetVideoHistoryAsCacheAsync(ConfigManager.Instance.Config.HistoryMaxSize, true);
 
         // Reuse the existing row VMs (keyed by the play record's PK) so their already-loaded thumbnails and
         // commands survive. Only rows genuinely new to the list are freshly created — so a delete just drops
@@ -270,6 +315,7 @@ public partial class HistoryViewModel : ViewModelBase
 
     private void QueueMetadata(List<HistoryItemViewModel> items)
     {
+        items.RemoveAll(item => item.Id == null);
         if (items.Count == 0)
             return;
         if (_isLoadingMetadata)

@@ -68,9 +68,10 @@ public partial class CookieSetupViewModel : ViewModelBase
         ? "CheckCircle"
         : "TimerSand";
 
-    public IBrush CookieStatusColor => CookiesReceived
-        ? new SolidColorBrush(Color.Parse("#81C784"))
-        : new SolidColorBrush(Color.Parse("#FFB74D"));
+    private static readonly IBrush OkBrush = new SolidColorBrush(Color.Parse("#81C784"));
+    private static readonly IBrush WarnBrush = new SolidColorBrush(Color.Parse("#FFB74D"));
+
+    public IBrush CookieStatusColor => CookiesReceived ? OkBrush : WarnBrush;
 
     public string HostStatusText => HostState
         ? Localizer.Get("HostsActive")
@@ -78,9 +79,7 @@ public partial class CookieSetupViewModel : ViewModelBase
 
     public string HostStatusIcon => HostState ? "CheckCircle" : "AlertCircleOutline";
 
-    public IBrush HostStatusColor => HostState
-        ? new SolidColorBrush(Color.Parse("#81C784"))
-        : new SolidColorBrush(Color.Parse("#FFB74D"));
+    public IBrush HostStatusColor => HostState ? OkBrush : WarnBrush;
 
     public string HostButtonText => HostState ? Localizer.Get("RemoveEntry") : Localizer.Get("AddHostsEntry");
 

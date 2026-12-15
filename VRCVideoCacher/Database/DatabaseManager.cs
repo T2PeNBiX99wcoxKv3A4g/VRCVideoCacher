@@ -46,7 +46,7 @@ public static class DatabaseManager
 
         await WriteAsync(async db =>
         {
-            await db.PlayHistory.AddAsync(history, cancellationToken).ConfigureAwait(false);
+            db.PlayHistory.Add(history);
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }, cancellationToken);
 
@@ -91,20 +91,33 @@ public static class DatabaseManager
                 .ConfigureAwait(false);
             if (existingCache != null)
             {
+                var changed = false;
                 if (string.IsNullOrEmpty(existingCache.Title) &&
                     !string.IsNullOrEmpty(videoInfoCache.Title))
+                {
                     existingCache.Title = videoInfoCache.Title;
+                    changed = true;
+                }
 
                 if (string.IsNullOrEmpty(existingCache.Author) &&
                     !string.IsNullOrEmpty(videoInfoCache.Author))
+                {
                     existingCache.Author = videoInfoCache.Author;
+                    changed = true;
+                }
 
                 if (existingCache.Duration == null &&
                     videoInfoCache.Duration != null)
+                {
                     existingCache.Duration = videoInfoCache.Duration;
+                    changed = true;
+                }
+
+                if (!changed)
+                    return;
             }
             else
-                await db.VideoInfoCache.AddAsync(videoInfoCache, cancellationToken).ConfigureAwait(false);
+                db.VideoInfoCache.Add(videoInfoCache);
 
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }, cancellationToken);
@@ -166,11 +179,13 @@ public static class DatabaseManager
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
 
         // Fetch matching VideoInfoCache entries
-        var ids = histories.Select(h => h.Id).Where(id => id != null).Distinct().ToList();
-        var cacheDict = await db.VideoInfoCache
-            .AsNoTracking()
-            .Where(v => ids.Contains(v.Id))
-            .ToDictionaryAsync(v => v.Id, cancellationToken).ConfigureAwait(false);
+        var ids = histories.Select(h => h.Id).OfType<string>().Distinct().ToList();
+        var cacheDict = ids.Count == 0
+            ? new Dictionary<string, VideoInfoCache>()
+            : await db.VideoInfoCache
+                .AsNoTracking()
+                .Where(v => ids.Contains(v.Id))
+                .ToDictionaryAsync(v => v.Id, cancellationToken).ConfigureAwait(false);
 
         // Project to ViewModel in-memory
         return
@@ -186,7 +201,37 @@ public static class DatabaseManager
     public static async Task<VideoInfoCache?> GetVideoInfoCacheAsync(string videoId,
         CancellationToken cancellationToken = default)
     {
+        if (string.IsNullOrEmpty(videoId))
+            return null;
+
         await using var db = await ContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-        return await db.VideoInfoCache.FindAsync([videoId], cancellationToken).ConfigureAwait(false);
+        return await db.VideoInfoCache
+            .AsNoTracking()
+            .FirstOrDefaultAsync(v => v.Id == videoId, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Batch lookup of cached metadata rows, chunked to stay under SQLite's parameter limit.</summary>
+    public static async Task<Dictionary<string, VideoInfoCache>> GetVideoInfoCachesAsync(
+        IEnumerable<string> videoIds, CancellationToken cancellationToken = default)
+    {
+        var ids = videoIds.Where(id => !string.IsNullOrEmpty(id)).Distinct().ToList();
+        if (ids.Count == 0)
+            return [];
+
+        const int chunkSize = 500;
+        var result = new Dictionary<string, VideoInfoCache>(ids.Count);
+        await using var db = await ContextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        for (var offset = 0; offset < ids.Count; offset += chunkSize)
+        {
+            var chunk = ids.GetRange(offset, Math.Min(chunkSize, ids.Count - offset));
+            var rows = await db.VideoInfoCache
+                .AsNoTracking()
+                .Where(v => chunk.Contains(v.Id))
+                .ToListAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var row in rows)
+                result[row.Id] = row;
+        }
+
+        return result;
     }
 }

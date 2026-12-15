@@ -58,6 +58,9 @@ public static class YouTubeMetadataService
 
     public static async Task<VideoInfoCache?> GetVideoMetadataAsync(string videoId)
     {
+        if (string.IsNullOrEmpty(videoId))
+            return null;
+
         var cachedInfo = await DatabaseManager.GetVideoInfoCacheAsync(videoId);
 
         if (videoId.Length == 11 && (cachedInfo == null || string.IsNullOrEmpty(cachedInfo.Title) ||

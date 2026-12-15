@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -19,18 +18,6 @@ public partial class NicoVideoApiService
 {
     public const string UserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-
-    private static readonly ImmutableHashSet<string> NicoVideoPrefixes =
-    [
-        "sm",
-        "nm",
-        "so"
-    ];
-
-    private static readonly ImmutableHashSet<string> NicoLivePrefixes =
-    [
-        "lv"
-    ];
 
     private readonly MemoryCache _cache = new(new MemoryCacheOptions());
     private readonly MemoryCache _liveCache = new(new MemoryCacheOptions());
@@ -445,10 +432,12 @@ public partial class NicoVideoApiService
 
     [PublicAPI]
     public bool IsValidVideoId(string videoId) =>
-        NicoVideoPrefixes.Any(x => videoId.StartsWith(x, StringComparison.OrdinalIgnoreCase)) ||
-        NicoLivePrefixes.Any(x => videoId.StartsWith(x, StringComparison.OrdinalIgnoreCase));
+        videoId.StartsWith("sm", StringComparison.OrdinalIgnoreCase) ||
+        videoId.StartsWith("nm", StringComparison.OrdinalIgnoreCase) ||
+        videoId.StartsWith("so", StringComparison.OrdinalIgnoreCase) ||
+        IsValidLiveId(videoId);
 
     [PublicAPI]
     public bool IsValidLiveId(string videoId) =>
-        NicoLivePrefixes.Any(x => videoId.StartsWith(x, StringComparison.OrdinalIgnoreCase));
+        videoId.StartsWith("lv", StringComparison.OrdinalIgnoreCase);
 }

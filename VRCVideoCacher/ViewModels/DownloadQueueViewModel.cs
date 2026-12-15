@@ -48,6 +48,8 @@ public partial class DownloadQueueViewModel : ViewModelBase
 
     public ObservableCollection<DownloadItemViewModel> QueuedDownloads { get; } = [];
 
+    private int _progressUpdateScheduled;
+
     public DownloadQueueViewModel()
     {
         RefreshQueue();
@@ -60,8 +62,12 @@ public partial class DownloadQueueViewModel : ViewModelBase
 
     private void OnProgressChanged()
     {
+        // StatusService fires for every progress report; coalesce to one pending UI update.
+        if (Interlocked.Exchange(ref _progressUpdateScheduled, 1) != 0)
+            return;
         Dispatcher.UIThread.Post(() =>
         {
+            Interlocked.Exchange(ref _progressUpdateScheduled, 0);
             var progress = VideoDownloader.Instance.GetCurrentDownloadProgress();
             CurrentProgress = progress ?? 0;
             CurrentProgressIndeterminate = progress is null;
@@ -107,7 +113,8 @@ public partial class DownloadQueueViewModel : ViewModelBase
     {
         QueuedDownloads.Clear();
 
-        var queue = VideoDownloader.Instance.GetQueueSnapshot();
+        var downloader = VideoDownloader.Instance;
+        var queue = downloader.GetQueueSnapshot();
         foreach (var video in queue)
             QueuedDownloads.Add(new()
             {
@@ -117,7 +124,7 @@ public partial class DownloadQueueViewModel : ViewModelBase
                 Format = video.DownloadFormat.ToString()
             });
 
-        var current = VideoDownloader.Instance.GetCurrentDownload();
+        var current = downloader.GetCurrentDownload();
         if (current != null)
         {
             CurrentDownload = new()

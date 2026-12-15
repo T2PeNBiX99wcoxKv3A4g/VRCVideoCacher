@@ -33,7 +33,7 @@ public partial class VROverlayService
     private CancellationTokenSource? _updateLoopCts;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private bool _floatingShown;
-    private string? _floatingKey;
+    private (string? VideoId, UrlType? UrlType, DownloadFormat? DownloadFormat, int QueueCount, double? Progress, int AnimBucket)? _floatingKey;
     private DateTime _lastActivityUtc = DateTime.MinValue;
     private long _lastDashboardRenderTicks;
 
@@ -247,10 +247,11 @@ public partial class VROverlayService
     private void RenderFloating(VideoInfo? current, int queueCount, double? progress, float seconds)
     {
         // Re-render only when something visible changed: a sliding pulse ticks at ~5 fps while the total
-        // size is unknown, otherwise the bar only moves when the real percentage does.
+        // size is unknown, otherwise the bar only moves when the real percentage does. A value tuple key
+        // avoids allocating a formatted string on every 10 Hz poll tick.
         var animBucket = current != null && progress is null ? (int)(seconds * 5) : 0;
-        var key =
-            $"{current?.VideoId}|{current?.UrlType}|{current?.DownloadFormat}|{queueCount}|{progress:F3}|{animBucket}";
+        var roundedProgress = progress is { } value ? Math.Round(value, 3, MidpointRounding.AwayFromZero) : (double?)null;
+        var key = (current?.VideoId, current?.UrlType, current?.DownloadFormat, queueCount, roundedProgress, animBucket);
         if (key == _floatingKey)
             return;
 

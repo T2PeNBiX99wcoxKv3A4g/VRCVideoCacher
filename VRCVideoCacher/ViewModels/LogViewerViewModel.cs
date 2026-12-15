@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Avalonia.Threading;
@@ -34,6 +35,9 @@ public partial class LogViewerViewModel : ViewModelBase
     public ObservableCollection<LogEntry> LogEntries { get; } = [];
     public ObservableCollection<LogEntry> FilteredLogEntries { get; } = [];
 
+    private readonly ConcurrentQueue<LogEntry> _pendingEntries = new();
+    private int _flushScheduled;
+
     public LogViewerViewModel()
     {
         // Subscribe to new log entries
@@ -68,23 +72,33 @@ public partial class LogViewerViewModel : ViewModelBase
 
     private void OnLogEntry(LogEntry entry)
     {
-        Dispatcher.UIThread.InvokeAsync(() =>
-        {
-            LogEntries.Add(entry);
-
-            // Trim old entries
-            while (LogEntries.Count > MaxLogEntries)
-                LogEntries.RemoveAt(0);
-
-            // Apply filter
-            if (!ShouldShowEntry(entry)) return;
-            FilteredLogEntries.Add(entry);
-            while (FilteredLogEntries.Count > MaxLogEntries)
-                FilteredLogEntries.RemoveAt(0);
-        });
+        _pendingEntries.Enqueue(entry);
+        if (Interlocked.Exchange(ref _flushScheduled, 1) == 0)
+            Dispatcher.UIThread.Post(FlushPendingEntries);
     }
 
-    private bool ShouldShowEntry(LogEntry entry)
+    private void FlushPendingEntries()
+    {
+        Interlocked.Exchange(ref _flushScheduled, 0);
+        var filter = FilterText;
+        while (_pendingEntries.TryDequeue(out var entry))
+        {
+            LogEntries.Add(entry);
+            if (ShouldShowEntry(entry, filter))
+                FilteredLogEntries.Add(entry);
+        }
+
+        TrimToMax(LogEntries);
+        TrimToMax(FilteredLogEntries);
+    }
+
+    private void TrimToMax(ObservableCollection<LogEntry> entries)
+    {
+        while (entries.Count > MaxLogEntries)
+            entries.RemoveAt(0);
+    }
+
+    private bool ShouldShowEntry(LogEntry entry, string filterText)
     {
         // Filter by level
         var show = entry.Level switch
@@ -99,13 +113,10 @@ public partial class LogViewerViewModel : ViewModelBase
         if (!show) return false;
 
         // Filter by text
-        if (!string.IsNullOrWhiteSpace(FilterText))
-        {
-            var filter = FilterText.ToLowerInvariant();
-            if (!entry.Message.Contains(filter, StringComparison.OrdinalIgnoreCase) &&
-                !entry.Source.Contains(filter, StringComparison.OrdinalIgnoreCase))
-                return false;
-        }
+        if (!string.IsNullOrWhiteSpace(filterText) &&
+            !entry.Message.Contains(filterText, StringComparison.OrdinalIgnoreCase) &&
+            !entry.Source.Contains(filterText, StringComparison.OrdinalIgnoreCase))
+            return false;
 
         return true;
     }
@@ -152,23 +163,22 @@ public partial class LogViewerViewModel : ViewModelBase
     private void ApplyFilter()
     {
         FilteredLogEntries.Clear();
+        var filter = FilterText;
         foreach (var entry in LogEntries)
-            if (ShouldShowEntry(entry))
+            if (ShouldShowEntry(entry, filter))
                 FilteredLogEntries.Add(entry);
     }
 
     [RelayCommand]
     private void Refresh()
     {
-        var buffered = LogService.GetBufferedLogs().ToList();
+        var buffered = LogService.GetBufferedLogs();
         var existing = new HashSet<LogEntry>(LogEntries);
         foreach (var entry in buffered)
             if (existing.Add(entry))
                 LogEntries.Add(entry);
 
-        while (LogEntries.Count > MaxLogEntries)
-            LogEntries.RemoveAt(0);
-
+        TrimToMax(LogEntries);
         ApplyFilter();
     }
 

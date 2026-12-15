@@ -17,6 +17,11 @@ public enum ToolState
 /// line (version when healthy, a short reason otherwise). Icon and colour follow the state.</summary>
 public partial class ToolStatusItem : ObservableObject
 {
+    private static readonly IBrush OkBrush = new SolidColorBrush(Color.Parse("#81C784"));
+    private static readonly IBrush WarningBrush = new SolidColorBrush(Color.Parse("#FFB74D"));
+    private static readonly IBrush FailedBrush = new SolidColorBrush(Color.Parse("#E57373"));
+    private static readonly IBrush NeutralBrush = new SolidColorBrush(Color.Parse("#888888"));
+
     [ObservableProperty]
     public partial string Name { get; set; }
 
@@ -53,11 +58,11 @@ public partial class ToolStatusItem : ObservableObject
         _ => MaterialIconKind.ProgressClock
     };
 
-    public IBrush StatusBrush => new SolidColorBrush(Color.Parse(State switch
+    public IBrush StatusBrush => State switch
     {
-        ToolState.Ok => "#81C784",
-        ToolState.Warning => "#FFB74D",
-        ToolState.Failed => "#E57373",
-        _ => "#888888"
-    }));
+        ToolState.Ok => OkBrush,
+        ToolState.Warning => WarningBrush,
+        ToolState.Failed => FailedBrush,
+        _ => NeutralBrush
+    };
 }

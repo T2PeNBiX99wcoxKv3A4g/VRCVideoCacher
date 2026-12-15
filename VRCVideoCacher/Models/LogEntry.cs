@@ -11,18 +11,18 @@ public class LogEntry
     public string Source { get; init; } = string.Empty;
     public string Message { get; init; } = string.Empty;
 
-    private readonly Color _errorColor = Color.Parse("#CF6679");
-    private readonly Color _warnColor = Color.Parse("#FFB74D");
-    private readonly Color _infoColor = Color.Parse("#81C784");
-    private readonly Color _debugColor = Color.Parse("#64B5F6");
-    private readonly Color _stdColor = Color.Parse("#FFFFFF");
+    private static readonly Color ErrorColor = Color.Parse("#CF6679");
+    private static readonly Color WarnColor = Color.Parse("#FFB74D");
+    private static readonly Color InfoColor = Color.Parse("#81C784");
+    private static readonly Color DebugColor = Color.Parse("#64B5F6");
+    private static readonly Color StdColor = Color.Parse("#FFFFFF");
 
     public Color LevelColor => Level switch
     {
-        "ERR" or "FTL" => _errorColor,
-        "WRN" => _warnColor,
-        "INF" => _infoColor,
-        "DBG" => _debugColor,
-        _ => _stdColor
+        "ERR" or "FTL" => ErrorColor,
+        "WRN" => WarnColor,
+        "INF" => InfoColor,
+        "DBG" => DebugColor,
+        _ => StdColor
     };
 }
