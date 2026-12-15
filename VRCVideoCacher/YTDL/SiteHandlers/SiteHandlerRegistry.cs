@@ -25,11 +25,15 @@ public static class SiteHandlerRegistry
 
     public static async Task<string> ApplyRewrites(string url)
     {
+        var uri = VideoId.ToUri(url);
+        if (uri == null) return url;
         foreach (var rewriter in Rewriters)
         {
-            var uri = VideoId.ToUri(url);
+            var rewritten = await rewriter.RewriteUrl(url, uri);
+            if (rewritten == url) continue;
+            url = rewritten;
+            uri = VideoId.ToUri(url);
             if (uri == null) return url;
-            url = await rewriter.RewriteUrl(url, uri);
         }
 
         return url;

@@ -29,11 +29,12 @@ public class PyPyDanceHandler : Handler<PyPyDanceHandler>
 
             var canonical = finalUri.AbsoluteUri;
             var fileName = Path.GetFileName(finalUri.LocalPath);
-            var videoId = !fileName.Contains('.') ? fileName : fileName.Split('.')[0];
+            var dot = fileName.IndexOf('.');
+            var videoId = dot >= 0 ? fileName[..dot] : fileName;
 
             var query = HttpUtility.ParseQueryString(uri.Query);
             if (int.TryParse(query.Get("id"), out var idInt))
-                _ = Task.Run(async () => await PyPyDanceApiService.Instance.DownloadMetadata(idInt, videoId));
+                _ = Task.Run(() => PyPyDanceApiService.Instance.DownloadMetadata(idInt, videoId));
             else
                 Log.Warning("Failed to parse numeric ID from PypyDance URL query for metadata: {Url}", url);
 

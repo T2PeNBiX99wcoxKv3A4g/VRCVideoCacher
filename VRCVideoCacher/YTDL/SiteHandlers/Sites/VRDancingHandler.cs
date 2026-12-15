@@ -15,7 +15,6 @@ public class VRDancingHandler : Handler<VRDancingHandler>
 
     public override Task<VideoInfo?> GetVideoInfo(string url, Uri uri, bool avPro)
     {
-        var code = url.TrimEnd('/').Split('/').Last();
         var videoId = VideoId.HashUrl(url);
         if (url.Contains("weekend"))
             // Strip weekend session custom urls from caching. 

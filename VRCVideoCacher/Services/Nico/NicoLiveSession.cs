@@ -241,8 +241,7 @@ internal sealed partial class NicoLiveSession : INicoSession
     private static async Task SendWsMessageAsync<T>(ClientWebSocket ws, T value,
         JsonTypeInfo<T> jsonTypeInfo, CancellationToken ct)
     {
-        var json = JsonSerializer.Serialize(value, jsonTypeInfo);
-        var bytes = Encoding.UTF8.GetBytes(json);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, jsonTypeInfo);
         await ws.SendAsync(bytes.AsMemory(), WebSocketMessageType.Text, true, ct);
     }
 
@@ -267,7 +266,7 @@ internal sealed partial class NicoLiveSession : INicoSession
                     ms.Write(buffer, 0, receiveResult.Count);
                 } while (!receiveResult.EndOfMessage);
 
-                var json = Encoding.UTF8.GetString(ms.ToArray());
+                var json = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
                 if (!root.TryGetProperty("type", out var typeProp)) continue;
@@ -378,7 +377,23 @@ internal sealed partial class NicoLiveSession : INicoSession
         lock (_cookies)
             cookiesCopy = new(_cookies);
 
-        var videoText = await NicoHlsSession.FetchTextAsync(_httpClient, _videoVariantUrl, cookiesCopy, ct);
+        var videoTask = NicoHlsSession.FetchTextAsync(_httpClient, _videoVariantUrl, cookiesCopy, ct);
+        Task<string>? audioTask = string.IsNullOrEmpty(_audioVariantUrl)
+            ? null
+            : NicoHlsSession.FetchTextAsync(_httpClient, _audioVariantUrl!, cookiesCopy, ct);
+        string videoText;
+        string? audioText = null;
+        if (audioTask is null)
+        {
+            videoText = await videoTask;
+        }
+        else
+        {
+            await Task.WhenAll(videoTask, audioTask);
+            videoText = videoTask.Result;
+            audioText = audioTask.Result;
+        }
+
         ParseLiveVariant(videoText, _videoVariantUrl, out var videoInit, out var videoTargetDuration,
             out var videoMediaSeq, out var isEnded, out var videoItems);
 
@@ -395,10 +410,9 @@ internal sealed partial class NicoLiveSession : INicoSession
             _videoSegments.TryAdd(seq, videoItems[i]);
         }
 
-        if (!string.IsNullOrEmpty(_audioVariantUrl))
+        if (audioText is not null)
         {
-            var audioText = await NicoHlsSession.FetchTextAsync(_httpClient, _audioVariantUrl, cookiesCopy, ct);
-            ParseLiveVariant(audioText, _audioVariantUrl, out var audioInit, out _, out var audioMediaSeq, out _,
+            ParseLiveVariant(audioText, _audioVariantUrl!, out var audioInit, out _, out var audioMediaSeq, out _,
                 out var audioItems);
 
             if (!string.IsNullOrEmpty(audioInit))
@@ -420,6 +434,10 @@ internal sealed partial class NicoLiveSession : INicoSession
         mediaSequence = 0;
         isEnded = false;
         segments = [];
+        var baseUri = Uri.TryCreate(playlistBaseUrl, UriKind.Absolute, out var parsedBase) ? parsedBase : null;
+        string Resolve(string value) => baseUri is null
+            ? NicoHlsSession.ResolveUrl(playlistBaseUrl, value)
+            : NicoHlsSession.ResolveUrl(baseUri, value);
 
         var targetDurMatch = TargetDurationRegex().Match(playlistText);
         if (targetDurMatch.Success && int.TryParse(targetDurMatch.Groups[1].Value, out var td))
@@ -434,34 +452,37 @@ internal sealed partial class NicoLiveSession : INicoSession
 
         var mapMatch = MapUriRegex().Match(playlistText);
         if (mapMatch.Success)
-            initUrl = NicoHlsSession.ResolveUrl(playlistBaseUrl, mapMatch.Groups[1].Value);
+            initUrl = Resolve(mapMatch.Groups[1].Value);
 
         var keyMatch = KeyRegex().Match(playlistText);
         string? defaultKeyUrl = null;
         string? defaultKeyIv = null;
         if (keyMatch.Success)
         {
-            defaultKeyUrl = NicoHlsSession.ResolveUrl(playlistBaseUrl, keyMatch.Groups[1].Value);
+            defaultKeyUrl = Resolve(keyMatch.Groups[1].Value);
             if (keyMatch.Groups.Count > 2 && keyMatch.Groups[2].Success)
                 defaultKeyIv = keyMatch.Groups[2].Value;
         }
 
-        var lines = playlistText.Split('\n');
         double? currentDuration = null;
         var currentKeyUrl = defaultKeyUrl;
         var currentKeyIv = defaultKeyIv;
-
-        foreach (var rawLine in lines)
+        var remaining = playlistText.AsSpan();
+        while (!remaining.IsEmpty)
         {
+            var newline = remaining.IndexOf('\n');
+            var rawLine = newline >= 0 ? remaining[..newline] : remaining;
+            remaining = newline >= 0 ? remaining[(newline + 1)..] : ReadOnlySpan<char>.Empty;
+
             var line = rawLine.Trim();
-            if (string.IsNullOrEmpty(line)) continue;
+            if (line.IsEmpty) continue;
 
             if (line.StartsWith("#EXT-X-KEY:", StringComparison.OrdinalIgnoreCase))
             {
-                var km = KeyRegex().Match(line);
+                var km = KeyRegex().Match(line.ToString());
                 if (km.Success)
                 {
-                    currentKeyUrl = NicoHlsSession.ResolveUrl(playlistBaseUrl, km.Groups[1].Value);
+                    currentKeyUrl = Resolve(km.Groups[1].Value);
                     currentKeyIv = km.Groups.Count > 2 && km.Groups[2].Success ? km.Groups[2].Value : defaultKeyIv;
                 }
 
@@ -470,19 +491,20 @@ internal sealed partial class NicoLiveSession : INicoSession
 
             if (line.StartsWith("#EXTINF:", StringComparison.OrdinalIgnoreCase))
             {
-                var infMatch = ExtInfRegex().Match(line);
-                if (infMatch.Success && double.TryParse(infMatch.Groups[1].Value, NumberStyles.Any,
+                var value = line["#EXTINF:".Length..];
+                var comma = value.IndexOf(',');
+                if (comma >= 0 && double.TryParse(value[..comma], NumberStyles.AllowDecimalPoint,
                         CultureInfo.InvariantCulture, out var d))
                     currentDuration = d;
                 continue;
             }
 
-            if (line.StartsWith('#'))
+            if (line[0] == '#')
                 continue;
 
             if (currentDuration.HasValue)
             {
-                var segmentUrl = NicoHlsSession.ResolveUrl(playlistBaseUrl, line);
+                var segmentUrl = Resolve(line.ToString());
                 segments.Add(new()
                 {
                     Url = segmentUrl,
@@ -601,7 +623,24 @@ internal sealed partial class NicoLiveSession : INicoSession
         var videoInit = _cachedVideoInit ?? [];
         var audioInit = _cachedAudioInit ?? [];
 
-        var videoBytes = await NicoHlsSession.FetchBytesAsync(_httpClient, videoSeg.Url, cookiesCopy, _cts.Token);
+        _audioSegments.TryGetValue(sequence, out var audioSeg);
+        var videoFetch = NicoHlsSession.FetchBytesAsync(_httpClient, videoSeg.Url, cookiesCopy, _cts.Token);
+        Task<byte[]>? audioFetch = audioSeg is null
+            ? null
+            : NicoHlsSession.FetchBytesAsync(_httpClient, audioSeg.Url, cookiesCopy, _cts.Token);
+        byte[] videoBytes;
+        byte[]? audioBytes = null;
+        if (audioFetch is null)
+        {
+            videoBytes = await videoFetch;
+        }
+        else
+        {
+            await Task.WhenAll(videoFetch, audioFetch);
+            videoBytes = videoFetch.Result;
+            audioBytes = audioFetch.Result;
+        }
+
         if (!string.IsNullOrEmpty(videoSeg.KeyUrl))
         {
             var key = await GetKeyBytesAsync(videoSeg.KeyUrl, cookiesCopy, _cts.Token);
@@ -609,16 +648,11 @@ internal sealed partial class NicoLiveSession : INicoSession
             videoBytes = NicoHlsSession.DecryptAes128(videoBytes, key, iv);
         }
 
-        byte[]? audioBytes = null;
-        if (_audioSegments.TryGetValue(sequence, out var audioSeg))
+        if (audioBytes is not null && audioSeg is not null && !string.IsNullOrEmpty(audioSeg.KeyUrl))
         {
-            audioBytes = await NicoHlsSession.FetchBytesAsync(_httpClient, audioSeg.Url, cookiesCopy, _cts.Token);
-            if (!string.IsNullOrEmpty(audioSeg.KeyUrl))
-            {
-                var key = await GetKeyBytesAsync(audioSeg.KeyUrl, cookiesCopy, _cts.Token);
-                var iv = NicoHlsSession.ParseIv(audioSeg.KeyIv, (int)sequence);
-                audioBytes = NicoHlsSession.DecryptAes128(audioBytes, key, iv);
-            }
+            var key = await GetKeyBytesAsync(audioSeg.KeyUrl, cookiesCopy, _cts.Token);
+            var iv = NicoHlsSession.ParseIv(audioSeg.KeyIv, (int)sequence);
+            audioBytes = NicoHlsSession.DecryptAes128(audioBytes, key, iv);
         }
 
         var audioList = audioBytes != null ? [audioBytes] : (IReadOnlyList<byte[]>)[];

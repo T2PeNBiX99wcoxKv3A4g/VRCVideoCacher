@@ -35,8 +35,18 @@ public partial class VideoTools
             prefetchResponse.Content.Headers.ContentType?.MediaType == "application/vnd.apple.mpegurl")
         {
             var body = await prefetchResponse.Content.ReadAsStringAsync();
-            var firstM3U8Url = body.Split('\n')
-                .FirstOrDefault(line => Uri.IsWellFormedUriString(line, UriKind.RelativeOrAbsolute));
+            string? firstM3U8Url = null;
+            var remaining = body.AsSpan();
+            while (!remaining.IsEmpty)
+            {
+                var newline = remaining.IndexOf('\n');
+                var line = newline >= 0 ? remaining[..newline] : remaining;
+                remaining = newline >= 0 ? remaining[(newline + 1)..] : ReadOnlySpan<char>.Empty;
+                var candidate = line.ToString();
+                if (!Uri.IsWellFormedUriString(candidate, UriKind.RelativeOrAbsolute)) continue;
+                firstM3U8Url = candidate;
+                break;
+            }
             if (firstM3U8Url != null)
             {
                 targetUrl = firstM3U8Url;

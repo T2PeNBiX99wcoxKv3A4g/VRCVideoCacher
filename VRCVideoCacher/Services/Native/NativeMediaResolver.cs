@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -140,13 +141,13 @@ public sealed partial class NativeMediaResolver
             ["Accept"] = "*/*"
         };
         var cookies = result.Cookies;
-        Func<CancellationToken, Task<string?>>? cookieProvider = cookies.Count == 0
-            ? null
-            : _ =>
-            {
-                var header = string.Join("; ", cookies.Select(pair => $"{pair.Key}={pair.Value}"));
-                return Task.FromResult<string?>(header.Length == 0 ? null : header);
-            };
+        Func<CancellationToken, Task<string?>>? cookieProvider = null;
+        if (cookies.Count > 0)
+        {
+            var header = string.Join("; ", cookies.Select(pair => $"{pair.Key}={pair.Value}"));
+            if (header.Length > 0)
+                cookieProvider = _ => Task.FromResult<string?>(header);
+        }
 
         var format = new ResolvedFormat("hls", result.StreamUrl, "mp4", "m3u8_native");
         var source = new MediaSource(result.StreamUrl, headers, cookieProvider);
@@ -695,40 +696,35 @@ public sealed partial class NativeMediaResolver
         return true;
     }
 
-    private static async Task<string> ReadTextAsync(byte[] head, int headLength, Stream stream, int maxBytes,
-        CancellationToken ct)
+    private static Task<string> ReadTextAsync(byte[] head, int headLength, Stream stream, int maxBytes,
+        CancellationToken ct) =>
+        ReadBoundedTextAsync(stream, maxBytes, ct, head, headLength);
+
+    private static async Task<string> ReadBoundedTextAsync(Stream stream, int maxBytes, CancellationToken ct,
+        byte[]? head = null, int headLength = 0)
     {
         using var buffer = new MemoryStream(Math.Min(maxBytes, 81920));
-        buffer.Write(head, 0, headLength);
-        var chunk = new byte[16384];
-        var total = headLength;
-        while (total < maxBytes)
+        if (head is not null && headLength > 0)
+            buffer.Write(head, 0, headLength);
+        var chunk = ArrayPool<byte>.Shared.Rent(16384);
+        try
         {
-            var read = await stream.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, maxBytes - total)), ct);
-            if (read == 0)
-                break;
-            buffer.Write(chunk, 0, read);
-            total += read;
+            var total = headLength;
+            while (total < maxBytes)
+            {
+                var read = await stream.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, maxBytes - total)), ct);
+                if (read == 0)
+                    break;
+                buffer.Write(chunk, 0, read);
+                total += read;
+            }
+
+            return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
         }
-
-        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
-    }
-
-    private static async Task<string> ReadBoundedTextAsync(Stream stream, int maxBytes, CancellationToken ct)
-    {
-        using var buffer = new MemoryStream(Math.Min(maxBytes, 81920));
-        var chunk = new byte[16384];
-        var total = 0;
-        while (total < maxBytes)
+        finally
         {
-            var read = await stream.ReadAsync(chunk.AsMemory(0, Math.Min(chunk.Length, maxBytes - total)), ct);
-            if (read == 0)
-                break;
-            buffer.Write(chunk, 0, read);
-            total += read;
+            ArrayPool<byte>.Shared.Return(chunk);
         }
-
-        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 
     private static HtmlExtraction ExtractHtml(string html, Uri baseUri)
@@ -841,19 +837,73 @@ public sealed partial class NativeMediaResolver
             }
         }
 
-        var normalized = html
-            .Replace("\\/", "/", StringComparison.Ordinal)
-            .Replace("\\u002F", "/", StringComparison.OrdinalIgnoreCase)
-            .Replace("\\u0026", "&", StringComparison.OrdinalIgnoreCase)
-            .Replace("\\u003A", ":", StringComparison.OrdinalIgnoreCase)
-            .Replace("\\u003D", "=", StringComparison.OrdinalIgnoreCase)
-            .Replace("\\u003F", "?", StringComparison.OrdinalIgnoreCase);
+        var normalized = NormalizeEmbeddedHtml(html);
         foreach (Match match in EmbeddedAbsoluteUrlRegex().Matches(normalized))
             Add(match.Value, "script");
         foreach (Match match in EmbeddedQuotedUrlRegex().Matches(normalized))
             Add(match.Groups[1].Value, "script");
 
         return new HtmlExtraction(candidates, title, author, duration);
+    }
+
+    private static string NormalizeEmbeddedHtml(string html)
+    {
+        if (!html.Contains('\\')) return html;
+
+        StringBuilder? builder = null;
+        var copyFrom = 0;
+        for (var i = 0; i < html.Length; i++)
+        {
+            if (html[i] != '\\') continue;
+            var span = html.AsSpan(i);
+            char? replacement = null;
+            var length = 0;
+            if (span.StartsWith("\\/", StringComparison.Ordinal))
+            {
+                replacement = '/';
+                length = 2;
+            }
+            else if (span.Length >= 6)
+            {
+                var token = span[..6];
+                if (token.Equals("\\u002F", StringComparison.OrdinalIgnoreCase))
+                {
+                    replacement = '/';
+                    length = 6;
+                }
+                else if (token.Equals("\\u0026", StringComparison.OrdinalIgnoreCase))
+                {
+                    replacement = '&';
+                    length = 6;
+                }
+                else if (token.Equals("\\u003A", StringComparison.OrdinalIgnoreCase))
+                {
+                    replacement = ':';
+                    length = 6;
+                }
+                else if (token.Equals("\\u003D", StringComparison.OrdinalIgnoreCase))
+                {
+                    replacement = '=';
+                    length = 6;
+                }
+                else if (token.Equals("\\u003F", StringComparison.OrdinalIgnoreCase))
+                {
+                    replacement = '?';
+                    length = 6;
+                }
+            }
+
+            if (replacement is null) continue;
+            builder ??= new StringBuilder(html.Length);
+            builder.Append(html, copyFrom, i - copyFrom);
+            builder.Append(replacement.Value);
+            i += length - 1;
+            copyFrom = i + 1;
+        }
+
+        if (builder is null) return html;
+        builder.Append(html, copyFrom, html.Length - copyFrom);
+        return builder.ToString();
     }
 
     private static void CollectJsonLdContentUrls(JToken token, Action<string?> add)
@@ -971,9 +1021,9 @@ public sealed partial class NativeMediaResolver
 
     private static string MediaExtensionFromPath(string path)
     {
-        var lowered = path.ToLowerInvariant();
-        var ext = Path.GetExtension(lowered);
-        return ext.TrimStart('.').ToLowerInvariant() switch
+        var extension = Path.GetExtension(path);
+        if (extension.Length == 0) return string.Empty;
+        return extension[1..].ToLowerInvariant() switch
         {
             "mp4" => "mp4",
             "m4v" => "m4v",

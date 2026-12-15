@@ -32,8 +32,9 @@ internal partial class PyPyDanceBundleContext : JsonSerializerContext
 public partial class PyPyDanceApiService
 {
     private const string PyPyDanceApiUrl = "https://api.pypy.dance/bundle";
+    private readonly SemaphoreSlim _fetchGate = new(1, 1);
     private DateTime _lastFetch = DateTime.MinValue;
-    private List<PyPyDanceSong> _songs = [];
+    private volatile Dictionary<int, PyPyDanceSong> _songs = [];
 
     private readonly HttpClient _httpClient = new()
     {
@@ -52,20 +53,45 @@ public partial class PyPyDanceApiService
 
         return await Try.Run(async () =>
         {
-            if ((DateTime.Now - _lastFetch).TotalMinutes > 60)
-                await FetchBundle();
+            var songs = _songs;
+            if ((DateTime.UtcNow - _lastFetch).TotalMinutes > 60)
+            {
+                await _fetchGate.WaitAsync();
+                try
+                {
+                    if ((DateTime.UtcNow - _lastFetch).TotalMinutes > 60)
+                    {
+                        try
+                        {
+                            await FetchBundle();
+                        }
+                        finally
+                        {
+                            _lastFetch = DateTime.UtcNow;
+                        }
+                    }
+                    songs = _songs;
+                }
+                finally
+                {
+                    _fetchGate.Release();
+                }
+            }
 
-            return _songs.Find(song => song.Id == videoId);
+            return songs.GetValueOrDefault((int)videoId);
         }).GetOrElse(_ => Task.FromResult<PyPyDanceSong?>(null));
     }
 
     private async Task FetchBundle()
     {
-        _lastFetch = DateTime.Now;
         var req = await _httpClient.GetStringAsync(PyPyDanceApiUrl);
         var bundle = JsonSerializer.Deserialize(req, PyPyDanceBundleContext.Default.PyPyDanceBundle);
-        if (bundle?.Songs != null)
-            _songs = bundle.Songs;
+        if (bundle?.Songs == null) return;
+        var songs = new Dictionary<int, PyPyDanceSong>();
+        foreach (var song in bundle.Songs)
+            if (song.Id is { } id)
+                songs.TryAdd(id, song);
+        _songs = songs;
     }
 
     [PublicAPI]

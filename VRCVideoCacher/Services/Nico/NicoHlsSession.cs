@@ -260,7 +260,23 @@ internal sealed partial class NicoHlsSession : INicoSession
         if (_cachedAudioKey == null && !string.IsNullOrEmpty(audioKeyUrl))
             _cachedAudioKey = await FetchBytesAsync(_httpClient, audioKeyUrl, _cookies);
 
-        var rawVideoBytes = await FetchBytesAsync(_httpClient, videoSeg.Url, _cookies);
+        var videoFetch = FetchBytesAsync(_httpClient, videoSeg.Url, _cookies);
+        Task<byte[]>? audioFetch = audioSeg is null
+            ? null
+            : FetchBytesAsync(_httpClient, audioSeg.Url, _cookies);
+        byte[] rawVideoBytes;
+        byte[]? rawAudioBytes = null;
+        if (audioFetch is null)
+        {
+            rawVideoBytes = await videoFetch;
+        }
+        else
+        {
+            await Task.WhenAll(videoFetch, audioFetch);
+            rawVideoBytes = videoFetch.Result;
+            rawAudioBytes = audioFetch.Result;
+        }
+
         var videoBytes = rawVideoBytes;
         if (_cachedVideoKey is { Length: > 0 })
         {
@@ -269,13 +285,12 @@ internal sealed partial class NicoHlsSession : INicoSession
         }
 
         byte[]? audioBytes = null;
-        if (audioSeg != null)
+        if (rawAudioBytes is not null)
         {
-            var rawAudioBytes = await FetchBytesAsync(_httpClient, audioSeg.Url, _cookies);
             audioBytes = rawAudioBytes;
             if (_cachedAudioKey is { Length: > 0 })
             {
-                var iv = ParseIv(audioSeg.KeyIv ?? _audioKeyIv, segment + 1);
+                var iv = ParseIv(audioSeg!.KeyIv ?? _audioKeyIv, segment + 1);
                 audioBytes = DecryptAes128(rawAudioBytes, _cachedAudioKey, iv);
             }
         }
@@ -325,7 +340,7 @@ internal sealed partial class NicoHlsSession : INicoSession
             using var decryptor = aes.CreateDecryptor();
             return decryptor.TransformFinalBlock(cipherText, 0, cipherText.Length);
         }
-        catch
+        catch (CryptographicException)
         {
             using var aes = Aes.Create();
             aes.Key = key;
@@ -337,19 +352,31 @@ internal sealed partial class NicoHlsSession : INicoSession
         }
     }
 
-    internal static async Task<string> FetchTextAsync(HttpClient client, string url, Dictionary<string, string> cookies,
-        CancellationToken ct = default)
+    private static HttpRequestMessage CreateRequest(string url, Dictionary<string, string> cookies)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.TryAddWithoutValidation("User-Agent", NicoVideoApiService.UserAgent);
         req.Headers.TryAddWithoutValidation("Accept", "*/*");
         req.Headers.TryAddWithoutValidation("Referer", "https://www.nicovideo.jp/");
         req.Headers.TryAddWithoutValidation("Origin", "https://www.nicovideo.jp");
+        if (cookies.Count == 0) return req;
 
-        var cookieHeader = string.Join("; ", cookies.Select(kv => $"{kv.Key}={kv.Value}"));
-        if (!string.IsNullOrEmpty(cookieHeader))
-            req.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+        var cookieHeader = new StringBuilder(cookies.Count * 24);
+        foreach (var (key, value) in cookies)
+        {
+            if (cookieHeader.Length > 0) cookieHeader.Append("; ");
+            cookieHeader.Append(key).Append('=').Append(value);
+        }
 
+        if (cookieHeader.Length > 0)
+            req.Headers.TryAddWithoutValidation("Cookie", cookieHeader.ToString());
+        return req;
+    }
+
+    internal static async Task<string> FetchTextAsync(HttpClient client, string url, Dictionary<string, string> cookies,
+        CancellationToken ct = default)
+    {
+        using var req = CreateRequest(url, cookies);
         using var res = await client.SendAsync(req, ct);
         res.EnsureSuccessStatusCode();
         return await res.Content.ReadAsStringAsync(ct);
@@ -358,16 +385,7 @@ internal sealed partial class NicoHlsSession : INicoSession
     internal static async Task<byte[]> FetchBytesAsync(HttpClient client, string url, Dictionary<string, string> cookies,
         CancellationToken ct = default)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.TryAddWithoutValidation("User-Agent", NicoVideoApiService.UserAgent);
-        req.Headers.TryAddWithoutValidation("Accept", "*/*");
-        req.Headers.TryAddWithoutValidation("Referer", "https://www.nicovideo.jp/");
-        req.Headers.TryAddWithoutValidation("Origin", "https://www.nicovideo.jp");
-
-        var cookieHeader = string.Join("; ", cookies.Select(kv => $"{kv.Key}={kv.Value}"));
-        if (!string.IsNullOrEmpty(cookieHeader))
-            req.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
-
+        using var req = CreateRequest(url, cookies);
         using var res = await client.SendAsync(req, ct);
         res.EnsureSuccessStatusCode();
         return await res.Content.ReadAsByteArrayAsync(ct);
@@ -377,9 +395,11 @@ internal sealed partial class NicoHlsSession : INicoSession
     {
         string? bestVideoUrl = null;
         var maxBandwidth = -1L;
+        var baseUri = Uri.TryCreate(masterBaseUrl, UriKind.Absolute, out var parsedBase) ? parsedBase : null;
+        string Resolve(string value) => baseUri is null ? ResolveUrl(masterBaseUrl, value) : ResolveUrl(baseUri, value);
 
         var audioMatch = AudioMediaRegex().Match(masterText);
-        var audioUrl = audioMatch.Success ? ResolveUrl(masterBaseUrl, audioMatch.Groups[1].Value) : null;
+        var audioUrl = audioMatch.Success ? Resolve(audioMatch.Groups[1].Value) : null;
 
         var lines = masterText.Split('\n');
         for (var i = 0; i < lines.Length; i++)
@@ -396,7 +416,7 @@ internal sealed partial class NicoHlsSession : INicoSession
                 var nextLine = lines[j].Trim();
                 if (string.IsNullOrEmpty(nextLine) || nextLine.StartsWith('#')) continue;
 
-                var candidateUrl = ResolveUrl(masterBaseUrl, nextLine);
+                var candidateUrl = Resolve(nextLine);
                 if (bandwidth > maxBandwidth)
                 {
                     maxBandwidth = bandwidth;
@@ -416,15 +436,17 @@ internal sealed partial class NicoHlsSession : INicoSession
         initUrl = null;
         defaultKeyUrl = null;
         defaultKeyIv = null;
+        var baseUri = Uri.TryCreate(playlistBaseUrl, UriKind.Absolute, out var parsedBase) ? parsedBase : null;
+        string Resolve(string value) => baseUri is null ? ResolveUrl(playlistBaseUrl, value) : ResolveUrl(baseUri, value);
 
         var mapMatch = MapUriRegex().Match(playlistText);
         if (mapMatch.Success)
-            initUrl = ResolveUrl(playlistBaseUrl, mapMatch.Groups[1].Value);
+            initUrl = Resolve(mapMatch.Groups[1].Value);
 
         var keyMatch = KeyRegex().Match(playlistText);
         if (keyMatch.Success)
         {
-            defaultKeyUrl = ResolveUrl(playlistBaseUrl, keyMatch.Groups[1].Value);
+            defaultKeyUrl = Resolve(keyMatch.Groups[1].Value);
             if (keyMatch.Groups.Count > 2 && keyMatch.Groups[2].Success)
                 defaultKeyIv = keyMatch.Groups[2].Value;
         }
@@ -444,7 +466,7 @@ internal sealed partial class NicoHlsSession : INicoSession
                 var km = KeyRegex().Match(line);
                 if (km.Success)
                 {
-                    currentKeyUrl = ResolveUrl(playlistBaseUrl, km.Groups[1].Value);
+                    currentKeyUrl = Resolve(km.Groups[1].Value);
                     currentKeyIv = km.Groups.Count > 2 && km.Groups[2].Success ? km.Groups[2].Value : defaultKeyIv;
                 }
 
@@ -465,7 +487,7 @@ internal sealed partial class NicoHlsSession : INicoSession
 
             if (currentDuration.HasValue)
             {
-                var segmentUrl = ResolveUrl(playlistBaseUrl, line);
+                var segmentUrl = Resolve(line);
                 segments.Add(new()
                 {
                     Url = segmentUrl,
@@ -478,11 +500,14 @@ internal sealed partial class NicoHlsSession : INicoSession
         }
     }
 
-    internal static string ResolveUrl(string baseUrl, string relativeOrAbsolute)
+    internal static string ResolveUrl(string baseUrl, string relativeOrAbsolute) =>
+        ResolveUrl(new Uri(baseUrl), relativeOrAbsolute);
+
+    internal static string ResolveUrl(Uri baseUri, string relativeOrAbsolute)
     {
         if (Uri.TryCreate(relativeOrAbsolute, UriKind.Absolute, out var absUri))
             return absUri.ToString();
-        if (Uri.TryCreate(new(baseUrl), relativeOrAbsolute, out var resolvedUri))
+        if (Uri.TryCreate(baseUri, relativeOrAbsolute, out var resolvedUri))
             return resolvedUri.ToString();
         return relativeOrAbsolute;
     }

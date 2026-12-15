@@ -44,12 +44,27 @@ public sealed record HlsMediaPlaylist(
 /// </summary>
 public static class DirectHlsPlaylist
 {
-    public static bool LooksLikePlaylist(ReadOnlySpan<byte> data) => LooksLikePlaylist(Encoding.UTF8.GetString(data));
+    public static bool LooksLikePlaylist(ReadOnlySpan<byte> data)
+    {
+        if (data.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
+            data = data[3..];
+
+        var i = 0;
+        while (i < data.Length && data[i] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n' or 0x0B or 0x0C)
+            i++;
+
+        if (i < data.Length && data[i] >= 0x80)
+            return LooksLikePlaylist(Encoding.UTF8.GetString(data));
+
+        return data[i..].StartsWith("#EXTM3U"u8);
+    }
 
     public static bool LooksLikePlaylist(string content)
     {
-        var trimmed = content.StartsWith('\uFEFF') ? content[1..] : content;
-        return trimmed.TrimStart().StartsWith("#EXTM3U", StringComparison.Ordinal);
+        var span = content.AsSpan();
+        if (span.StartsWith("\uFEFF", StringComparison.Ordinal))
+            span = span[1..];
+        return span.TrimStart().StartsWith("#EXTM3U", StringComparison.Ordinal);
     }
 
     public static bool IsMasterPlaylist(string content) =>
@@ -63,10 +78,15 @@ public static class DirectHlsPlaylist
         var variants = new List<HlsVariant>();
         Dictionary<string, string>? pending = null;
 
-        foreach (var rawLine in content.Split('\n'))
+        var remaining = content.AsSpan();
+        while (!remaining.IsEmpty)
         {
+            var newline = remaining.IndexOf('\n');
+            var rawLine = newline >= 0 ? remaining[..newline] : remaining;
+            remaining = newline >= 0 ? remaining[(newline + 1)..] : ReadOnlySpan<char>.Empty;
+
             var line = rawLine.Trim();
-            if (line.Length == 0) continue;
+            if (line.IsEmpty) continue;
 
             if (line.StartsWith("#EXT-X-STREAM-INF:", StringComparison.Ordinal))
             {
@@ -74,14 +94,13 @@ public static class DirectHlsPlaylist
                 continue;
             }
 
-            if (line.StartsWith('#')) continue;
-            if (pending is null) continue;
+            if (line[0] == '#' || pending is null) continue;
 
             var bandwidth = ParseLong(pending, "BANDWIDTH") ?? ParseLong(pending, "AVERAGE-BANDWIDTH") ?? 0;
             var height = ParseResolutionHeight(pending.GetValueOrDefault("RESOLUTION"));
             var codecs = pending.GetValueOrDefault("CODECS");
             var audioGroup = pending.GetValueOrDefault("AUDIO") is { Length: > 0 } group ? group : null;
-            variants.Add(new(new(baseUri, line.Trim()), bandwidth, codecs, height, audioGroup));
+            variants.Add(new(new(baseUri, line.ToString()), bandwidth, codecs, height, audioGroup));
             pending = null;
         }
 
@@ -92,8 +111,13 @@ public static class DirectHlsPlaylist
     {
         var renditions = new List<HlsAudioRendition>();
 
-        foreach (var rawLine in content.Split('\n'))
+        var remaining = content.AsSpan();
+        while (!remaining.IsEmpty)
         {
+            var newline = remaining.IndexOf('\n');
+            var rawLine = newline >= 0 ? remaining[..newline] : remaining;
+            remaining = newline >= 0 ? remaining[(newline + 1)..] : ReadOnlySpan<char>.Empty;
+
             var line = rawLine.Trim();
             if (!line.StartsWith("#EXT-X-MEDIA:", StringComparison.Ordinal)) continue;
 
@@ -151,15 +175,26 @@ public static class DirectHlsPlaylist
     {
         if (variants.Count == 0) return null;
 
-        var codecAllowed = variants.Where(v => IsCodecAllowed(v.Codecs, allowAv1, allowVp9)).ToList();
-        if (codecAllowed.Count == 0) codecAllowed = [.. variants];
+        var hasCodecAllowed = false;
+        var hasHeightAllowed = false;
+        foreach (var variant in variants)
+        {
+            if (!IsCodecAllowed(variant.Codecs, allowAv1, allowVp9)) continue;
+            hasCodecAllowed = true;
+            if (maxHeight is not { } max || variant.Height is not { } height || height <= max)
+                hasHeightAllowed = true;
+        }
 
-        var heightAllowed = codecAllowed
-            .Where(v => maxHeight is not { } max || v.Height is not { } height || height <= max)
-            .ToList();
-        if (heightAllowed.Count == 0) heightAllowed = codecAllowed;
+        HlsVariant? best = null;
+        foreach (var variant in variants)
+        {
+            if (hasCodecAllowed && !IsCodecAllowed(variant.Codecs, allowAv1, allowVp9)) continue;
+            if (hasHeightAllowed && maxHeight is { } max && variant.Height is { } height && height > max) continue;
+            if (best is null || variant.Bandwidth > best.Bandwidth)
+                best = variant;
+        }
 
-        return heightAllowed.OrderByDescending(v => v.Bandwidth).First();
+        return best;
     }
 
     public static IReadOnlyList<HlsSegment> ParseMediaPlaylist(string content, Uri baseUri) =>
@@ -181,10 +216,15 @@ public static class DirectHlsPlaylist
         string? playlistType = null;
         int? targetDuration = null;
 
-        foreach (var rawLine in content.Split('\n'))
+        var remaining = content.AsSpan();
+        while (!remaining.IsEmpty)
         {
+            var newline = remaining.IndexOf('\n');
+            var rawLine = newline >= 0 ? remaining[..newline] : remaining;
+            remaining = newline >= 0 ? remaining[(newline + 1)..] : ReadOnlySpan<char>.Empty;
+
             var line = rawLine.Trim();
-            if (line.Length == 0) continue;
+            if (line.IsEmpty) continue;
 
             if (line.StartsWith("#EXT-X-MEDIA-SEQUENCE:", StringComparison.Ordinal))
             {
@@ -202,7 +242,7 @@ public static class DirectHlsPlaylist
 
             if (line.StartsWith("#EXT-X-PLAYLIST-TYPE:", StringComparison.Ordinal))
             {
-                playlistType = line["#EXT-X-PLAYLIST-TYPE:".Length..].Trim();
+                playlistType = line["#EXT-X-PLAYLIST-TYPE:".Length..].Trim().ToString();
                 continue;
             }
 
@@ -265,7 +305,8 @@ public static class DirectHlsPlaylist
                 {
                     if (long.TryParse(range[..at], NumberStyles.Integer, CultureInfo.InvariantCulture, out var length))
                         pendingRangeLength = length;
-                    if (long.TryParse(range[(at + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var offset))
+                    if (long.TryParse(range[(at + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture,
+                            out var offset))
                         pendingRangeOffset = offset;
                 }
                 else if (long.TryParse(range, NumberStyles.Integer, CultureInfo.InvariantCulture, out var length))
@@ -275,9 +316,9 @@ public static class DirectHlsPlaylist
                 continue;
             }
 
-            if (line.StartsWith('#')) continue;
+            if (line[0] == '#') continue;
 
-            var segmentUri = new Uri(baseUri, line);
+            var segmentUri = new Uri(baseUri, line.ToString());
             HlsByteRange? byteRange = null;
             if (pendingRangeLength is { } rangeLength)
             {
@@ -389,7 +430,7 @@ public static class DirectHlsPlaylist
         return new(length, offset);
     }
 
-    private static Dictionary<string, string> ParseAttributes(string text)
+    private static Dictionary<string, string> ParseAttributes(ReadOnlySpan<char> text)
     {
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var i = 0;
@@ -398,8 +439,9 @@ public static class DirectHlsPlaylist
             while (i < text.Length && (text[i] == ',' || char.IsWhiteSpace(text[i]))) i++;
             if (i >= text.Length) break;
 
-            var eq = text.IndexOf('=', i);
-            if (eq < 0) break;
+            var eqRel = text[i..].IndexOf('=');
+            if (eqRel < 0) break;
+            var eq = i + eqRel;
             var key = text[i..eq].Trim();
             i = eq + 1;
 
@@ -409,20 +451,20 @@ public static class DirectHlsPlaylist
                 i++;
                 var start = i;
                 while (i < text.Length && text[i] != '"') i++;
-                value = text[start..i];
+                value = text[start..i].ToString();
                 if (i < text.Length) i++;
-                var comma = text.IndexOf(',', i);
-                i = comma < 0 ? text.Length : comma + 1;
+                var commaRel = text[i..].IndexOf(',');
+                i = commaRel < 0 ? text.Length : i + commaRel + 1;
             }
             else
             {
                 var start = i;
                 while (i < text.Length && text[i] != ',') i++;
-                value = text[start..i].Trim();
+                value = text[start..i].Trim().ToString();
                 if (i < text.Length) i++;
             }
 
-            if (key.Length > 0) result[key] = value;
+            if (key.Length > 0) result[key.ToString()] = value;
         }
         return result;
     }
