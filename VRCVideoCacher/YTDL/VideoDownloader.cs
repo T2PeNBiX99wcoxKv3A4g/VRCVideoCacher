@@ -1,12 +1,11 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Net;
-using System.Text;
 using Jeek.Avalonia.Localization;
 using JetBrains.Annotations;
 using VRCVideoCacher.Extensions;
 using VRCVideoCacher.Models;
 using VRCVideoCacher.Services;
+using VRCVideoCacher.Services.Native;
 using VRCVideoCacher.Services.Sabr;
 using VRCVideoCacher.Services.YouTube;
 using VRCVideoCacher.Utils;
@@ -228,26 +227,6 @@ public partial class VideoDownloader
     [PublicAPI]
     public double? GetCurrentDownloadProgress() => _currentActivity?.Progress;
 
-    /// <summary>Streams a yt-dlp process' stdout+stderr, reporting download progress and returning the
-    /// captured error output (progress lines excluded). Must be awaited before reading <c>ExitCode</c>.</summary>
-    private static async Task<string> PumpYtdlpAsync(Process process, YtdlProgress progress)
-    {
-        var error = new StringBuilder();
-
-        async Task PumpAsync(StreamReader reader, bool capture)
-        {
-            while (await reader.ReadLineAsync() is { } line)
-            {
-                if (capture && !line.StartsWith("[download]", StringComparison.Ordinal))
-                    error.AppendLine(line);
-                progress.Feed(line);
-            }
-        }
-
-        await Task.WhenAll(PumpAsync(process.StandardOutput, false), PumpAsync(process.StandardError, true));
-        return error.ToString().Trim();
-    }
-
     private async Task<bool> DownloadYouTubeVideo(VideoInfo videoInfo, StatusActivity activity)
     {
         var url = videoInfo.VideoUrl;
@@ -388,7 +367,7 @@ public partial class VideoDownloader
         int maxHeight, StatusActivity activity, string videoId)
     {
         var height = isMkv ? maxHeight : Math.Clamp(maxHeight, 360, 1080);
-        var source = await SabrExtractor.ExtractAsync(url, height, YtdlManager.Instance.YtdlPath, null, Log);
+        var source = await SabrExtractor.ExtractAsync(url, height, string.Empty, null, Log);
         if (source.IsLive)
         {
             Log.Warning("Refusing to cache live YouTube video {VideoId}", videoId);
@@ -405,7 +384,7 @@ public partial class VideoDownloader
         await using (var audioStream = File.Create(audioPath))
         {
             var sabr = new SabrClient(http, source, Log,
-                ct => SabrExtractor.ExtractAsync(url, height, YtdlManager.Instance.YtdlPath, null, Log, ct));
+                ct => SabrExtractor.ExtractAsync(url, height, string.Empty, null, Log, ct));
             await sabr.DownloadAsync(audioStream, videoStream, 0, segment =>
             {
                 if (sabr.DurationMs > 0)
@@ -427,69 +406,18 @@ public partial class VideoDownloader
     {
         using var tempDir = new TempDir();
         var tempDownloadMp4Path = Path.Join(tempDir.FullName, TempDownloadMp4Name);
-
         var url = videoInfo.VideoUrl;
-        using var process = new Process();
-        process.StartInfo = new()
-        {
-            FileName = YtdlManager.Instance.YtdlPath,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-        // SECURITY: never interpolate the URL raw — see ProcessArgs. (This line was the reported RCE.)
-        if (!ProcessArgs.TryUrlArg(url, out var urlArg))
+        if (!ProcessArgs.TryCanonicalizeUrl(url, out _))
         {
             Log.Error("Refusing to download VRDancing video with unsafe URL: {URL}", url);
             return false;
         }
-        process.StartInfo.Arguments = $"-q --ignore-config -o \"{tempDownloadMp4Path}\" --remux-video mp4 {urlArg}";
-        Log.Information("Downloading VRDancing Video: {Args}", process.StartInfo.Arguments);
-        process.Start();
-        var progress = new YtdlProgress(activity);
-        var error = await ChildProcessTracker.Instance.Tracking(process, async result =>
-        {
-            if (result == ChildProcessTracker.TrackResult.Terminating) return "";
-            var output = await PumpYtdlpAsync(process, progress);
-            await process.WaitForExitAsync();
-            return output;
-        });
 
-        if (process.ExitCode != 0)
-        {
-            Log.Error("Failed to download VRDancing Video: {ExitCode} {Url} {Error}", process.ExitCode, url, error);
+        Log.Information("Downloading VRDancing Video: {Url}", url);
+        if (!await DownloadNativeAsync(videoInfo, tempDownloadMp4Path, activity, "VRDancing Video"))
             return false;
-        }
 
-        await Task.Delay(100);
-
-        var fileName = $"{videoInfo.VideoId}.{videoInfo.DownloadFormat.ToString().ToLower()}";
-        var filePath = Path.Join(CacheManager.Instance.CachePath, fileName);
-        if (File.Exists(filePath))
-        {
-            Log.Error("File already exists, canceling...");
-            Try.Run(() =>
-            {
-                if (File.Exists(tempDownloadMp4Path))
-                    File.Delete(tempDownloadMp4Path);
-            }).OnFailure(ex => Log.Error(ex, "Failed to delete temp file: {Ex}", ex.ToString()));
-            return false;
-        }
-
-        if (File.Exists(tempDownloadMp4Path))
-            File.Move(tempDownloadMp4Path, filePath);
-        else
-        {
-            Log.Error("Failed to download VRDancing Video: {Url}", url);
-            return false;
-        }
-
-        CacheManager.Instance.AddToCache(fileName);
-        Log.Information("VRDancing Video Downloaded: {Url}", $"{ConfigManager.Instance.Config.YtdlpWebServerUrl}/{fileName}");
-        return true;
+        return FinalizeCachedVideo(videoInfo, tempDownloadMp4Path, "VRDancing Video", "VRDancing Video Downloaded");
     }
 
     private async Task<bool> DownloadVideoWithId(VideoInfo videoInfo, StatusActivity activity)
@@ -578,143 +506,94 @@ public partial class VideoDownloader
     {
         using var tempDir = new TempDir();
         var tempDownloadMp4Path = Path.Join(tempDir.FullName, TempDownloadMp4Name);
-
         var url = videoInfo.VideoUrl;
-        // SECURITY: never interpolate the URL raw — a '"' in it would close the quoting and append
-        // yt-dlp options of its own (e.g. --exec, i.e. code execution). See ProcessArgs.
-        if (!ProcessArgs.TryUrlArg(url, out var urlArg))
+        if (!ProcessArgs.TryCanonicalizeUrl(url, out _))
         {
             Log.Error("Refusing to download Generic Video with unsafe URL: {Url}", url);
             return false;
         }
 
-        using var process = new Process();
-        process.StartInfo = new()
-        {
-            FileName = YtdlManager.Instance.YtdlPath,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-            Arguments = $"-q -o \"{tempDownloadMp4Path}\" --remux-video mp4 {urlArg}"
-        };
-
-        Log.Information("Downloading Generic Video: {Args}", process.StartInfo.Arguments);
-        process.Start();
-        var progress = new YtdlProgress(activity);
-        var error = await ChildProcessTracker.Instance.Tracking(process, async result =>
-        {
-            if (result == ChildProcessTracker.TrackResult.Terminating) return "";
-            var output = await PumpYtdlpAsync(process, progress);
-            await process.WaitForExitAsync();
-            return output;
-        });
-
-        if (process.ExitCode != 0)
-        {
-            Log.Error("Failed to download Generic Video: {ExitCode} {Url} {Error}", process.ExitCode, url, error);
+        Log.Information("Downloading Generic Video: {Url}", url);
+        if (!await DownloadNativeAsync(videoInfo, tempDownloadMp4Path, activity, "Generic Video"))
             return false;
-        }
 
-        await Task.Delay(100);
-
-        var fileName = $"{videoInfo.VideoId}.{videoInfo.DownloadFormat.ToString().ToLower()}";
-        var filePath = Path.Join(CacheManager.Instance.CachePath, fileName);
-        if (File.Exists(filePath))
-        {
-            Log.Error("File already exists, canceling...");
-            Try.Run(() =>
-            {
-                if (File.Exists(tempDownloadMp4Path))
-                    File.Delete(tempDownloadMp4Path);
-            }).OnFailure(ex => Log.Error(ex, "Failed to delete temp file: {Ex}", ex.ToString()));
-            return false;
-        }
-
-        if (File.Exists(tempDownloadMp4Path))
-            File.Move(tempDownloadMp4Path, filePath);
-        else
-        {
-            Log.Error("Failed to download Generic Video: {Url}", url);
-            return false;
-        }
-
-        CacheManager.Instance.AddToCache(fileName);
-        Log.Information("Generic Video Downloaded: {Url}", $"{ConfigManager.Instance.Config.YtdlpWebServerUrl}/{fileName}");
-        return true;
+        return FinalizeCachedVideo(videoInfo, tempDownloadMp4Path, "Generic Video", "Generic Video Downloaded");
     }
 
     private async Task<bool> DownloadNicoVideo(VideoInfo videoInfo, StatusActivity activity)
     {
         using var tempDir = new TempDir();
         var tempDownloadPath = Path.Join(tempDir.FullName, TempDownloadMp4Name);
-
         var url = videoInfo.VideoUrl;
-        // SECURITY: never interpolate the URL raw — see ProcessArgs.
-        if (!ProcessArgs.TryUrlArg(url, out var urlArg))
+        if (!ProcessArgs.TryCanonicalizeUrl(url, out _))
         {
             Log.Error("Refusing to download NicoNico video with unsafe URL: {Url}", url);
             return false;
         }
 
-        using var process = new Process();
-        process.StartInfo = new()
-        {
-            FileName = YtdlManager.Instance.YtdlPath,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-            // NicoVideo playback only supports MP4.
-            Arguments = $"-q -o \"{tempDownloadPath}\" --remux-video mp4 {urlArg}"
-        };
+        // NicoVideo playback only supports MP4.
+        Log.Information("Downloading NicoNico Video: {Url}", url);
+        if (!await DownloadNativeAsync(videoInfo, tempDownloadPath, activity, "NicoNico Video"))
+            return false;
 
-        Log.Information("Downloading NicoNico Video: {Args}", process.StartInfo.Arguments);
-        process.Start();
-        var progress = new YtdlProgress(activity);
-        var error = await ChildProcessTracker.Instance.Tracking(process, async result =>
-        {
-            if (result == ChildProcessTracker.TrackResult.Terminating) return "";
-            var output = await PumpYtdlpAsync(process, progress);
-            await process.WaitForExitAsync();
-            return output;
-        });
+        return FinalizeCachedVideo(videoInfo, tempDownloadPath, "NicoNico Video", "NicoNico Video Downloaded");
+    }
 
-        if (process.ExitCode != 0)
+    private async Task<bool> DownloadNativeAsync(VideoInfo videoInfo, string outputPath, StatusActivity activity,
+        string label)
+    {
+        var resolver = new NativeMediaResolver(cookies: Program.Cookies);
+        var media = await resolver.ResolveAsync(videoInfo);
+        if (media == null || media.Sources.Count == 0)
         {
-            Log.Error("Failed to download NicoNico Video: {ExitCode} {Url} {Error}", process.ExitCode, url, error);
+            Log.Error("Failed to download {Label}: {Url} (no media resolved)", label, videoInfo.VideoUrl);
             return false;
         }
 
-        await Task.Delay(100);
+        var downloader = new DirectMediaDownloader(HttpUtil.DownloadClient, YtdlManager.Instance.FfmpegPath);
+        var options = DownloadOptions.FromConfig(videoInfo.DownloadFormat) with
+        {
+            Remux = true
+        };
+        var result = await downloader.DownloadAsync(media.Sources, outputPath, options, new InlineProgress(activity));
+        if (result.Success && File.Exists(outputPath))
+            return true;
 
+        Log.Error("Failed to download {Label}: {Url} {Error}", label, videoInfo.VideoUrl,
+            result.Error ?? "no output file");
+        return false;
+    }
+
+    private bool FinalizeCachedVideo(VideoInfo videoInfo, string tempPath, string label, string successLabel)
+    {
         var fileName = $"{videoInfo.VideoId}.{videoInfo.DownloadFormat.ToString().ToLower()}";
         var filePath = Path.Join(CacheManager.Instance.CachePath, fileName);
         if (File.Exists(filePath))
         {
             Log.Error("File already exists, canceling...");
-            Try.Run(() =>
-            {
-                if (File.Exists(tempDownloadPath))
-                    File.Delete(tempDownloadPath);
-            }).OnFailure(ex => Log.Error(ex, "Failed to delete temp file: {Ex}", ex.ToString()));
+            TryDeleteTempFile(tempPath);
             return false;
         }
 
-        if (File.Exists(tempDownloadPath))
-            File.Move(tempDownloadPath, filePath);
-        else
+        if (!File.Exists(tempPath))
         {
-            Log.Error("Failed to download NicoNico Video: {Url}", url);
+            Log.Error("Failed to download {Label}: {Url}", label, videoInfo.VideoUrl);
             return false;
         }
 
+        File.Move(tempPath, filePath);
         CacheManager.Instance.AddToCache(fileName);
-        Log.Information("NicoNico Video Downloaded: {Url}", $"{ConfigManager.Instance.Config.YtdlpWebServerUrl}/{fileName}");
+        Log.Information("{Label}: {Url}", successLabel,
+            $"{ConfigManager.Instance.Config.YtdlpWebServerUrl}/{fileName}");
         return true;
+    }
+
+    private void TryDeleteTempFile(string path)
+    {
+        Try.Run(() =>
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }).OnFailure(ex => Log.Error(ex, "Failed to delete temp file: {Ex}", ex.ToString()));
     }
 }

@@ -19,16 +19,18 @@ public class PyPyDanceHandler : Handler<PyPyDanceHandler>
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Head, url);
-            using var result = await HttpUtil.HttpClient.SendAsync(request);
+            using var result = await HttpUtil.HttpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
             var videoUrl = result.RequestMessage?.RequestUri?.ToString();
-            if (string.IsNullOrEmpty(videoUrl))
+            if (!result.IsSuccessStatusCode || string.IsNullOrEmpty(videoUrl) ||
+                !ProcessArgs.TryCanonicalizeUrl(videoUrl, out var canonical) ||
+                !Uri.TryCreate(canonical, UriKind.Absolute, out var finalUri) ||
+                (finalUri.Scheme != Uri.UriSchemeHttp && finalUri.Scheme != Uri.UriSchemeHttps))
             {
-                Log.Error("Failed to get video ID from PypyDance URL: {Url} Response: {Response} - {Data}", url,
-                    result.StatusCode, await result.Content.ReadAsStringAsync());
+                Log.Error("Failed to get video ID from PypyDance URL: {Url} Response: {Response}", url,
+                    result.StatusCode);
                 return null;
             }
 
-            var finalUri = new Uri(videoUrl);
             var fileName = Path.GetFileName(finalUri.LocalPath);
             var videoId = !fileName.Contains('.') ? fileName : fileName.Split('.')[0];
 
@@ -40,7 +42,7 @@ public class PyPyDanceHandler : Handler<PyPyDanceHandler>
 
             return new()
             {
-                VideoUrl = videoUrl,
+                VideoUrl = canonical,
                 VideoId = videoId,
                 UrlType = UrlType.PyPyDance,
                 DownloadFormat = DownloadFormat.MP4
