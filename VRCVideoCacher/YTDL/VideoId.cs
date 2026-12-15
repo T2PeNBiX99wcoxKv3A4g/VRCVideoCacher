@@ -2,12 +2,14 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using JetBrains.Annotations;
+using Newtonsoft.Json;
 using VRCVideoCacher.Database;
 using VRCVideoCacher.Models;
 using VRCVideoCacher.Services;
+using VRCVideoCacher.Services.Sabr;
+using VRCVideoCacher.Services.YouTube;
 using VRCVideoCacher.Utils;
 using VRCVideoCacher.YTDL.SiteHandlers;
-using JsonSerializer = System.Text.Json.JsonSerializer;
 
 namespace VRCVideoCacher.YTDL;
 
@@ -58,7 +60,7 @@ public partial class VideoId
 
         // yt-dlp rewrites the cookie jar on exit; overlapping it with the download queue corrupts the
         // session and gets us bot-checked. See YtdlCookieJar.
-        using var cookieJar = await YtdlCookieJar.AcquireIfNeededAsync();
+        await using var cookieJar = await YtdlCookieJar.AcquireIfNeededAsync();
 
         Log.Information("Starting yt-dlp with args: {Args:l}", ytdlpProcess.StartInfo.Arguments);
         ytdlpProcess.Start();
@@ -86,29 +88,26 @@ public partial class VideoId
         return handler == null ? null : await handler.GetVideoInfo(url, uri, avPro);
     }
 
+    private static Task<YouTubeClient> CreateYouTubeClientAsync(CancellationToken ct = default) =>
+        YouTubeClient.CreateDefaultAsync(!SabrExtractor.AccountIsPremium && BgUtilPotProvider.IsReady,
+            Program.IsCookiesEnabledAndValid(), ct);
+
     [PublicAPI]
     public async Task<string> TryGetYouTubeVideoId(string url)
     {
-        var args = new List<string>
+        YouTubeMetadata data;
+        try
         {
-            "-j"
-        };
-
-        var (rawData, error, exitCode) = await RunYtdlpAsync(args, url);
-        if (exitCode != 0)
+            var client = await CreateYouTubeClientAsync();
+            data = await client.GetMetadataAsync(url);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Log.Warning("Failed to get video ID: {Error}", error.Trim());
+            Log.Warning(ex, "Failed to get video ID: {Error}", ex.Message);
             return string.Empty;
         }
 
-        if (string.IsNullOrEmpty(rawData))
-        {
-            Log.Warning("Failed to get video ID");
-            return string.Empty;
-        }
-
-        var data = JsonSerializer.Deserialize(rawData, VideoIdJsonContext.Default.YtdlpVideoInfo);
-        if (data?.Id is null || data.Duration is null)
+        if (string.IsNullOrEmpty(data.Id) || data.Duration is null)
         {
             Log.Warning("Failed to get video ID");
             return string.Empty;
@@ -117,13 +116,13 @@ public partial class VideoId
         await DatabaseManager.AddVideoInfoCacheAsync(new()
         {
             Id = data.Id,
-            Title = data.Name,
+            Title = data.Title,
             Author = data.Author,
             Duration = data.Duration,
             Type = UrlType.YouTube
         });
 
-        if (data.IsLive == true)
+        if (data.IsLive)
         {
             Log.Warning("Failed to get video ID: Video is a stream");
             return string.Empty;
@@ -149,6 +148,26 @@ public partial class VideoId
             return string.Empty;
 
         var url = videoInfo.VideoUrl;
+        if (videoInfo.UrlType == UrlType.YouTube)
+        {
+            try
+            {
+                var client = await CreateYouTubeClientAsync();
+                var json = await client.GetYtDlpJsonAsync(url);
+                return json.ToString(Formatting.None);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (UnavailableVideoCache.IsUnavailabilityError(ex.Message))
+                    UnavailableVideoCache.Mark(videoInfo.VideoId);
+                else if (ex.Message.Contains("Sign in to confirm you’re not a bot")) // Exact Text, do not modify.
+                    Log.Error("Fix this error by running cookie setup.");
+                else
+                    Log.Warning(ex, "Failed to get YouTube info: {Url}", url);
+                return string.Empty;
+            }
+        }
+
         var args = new List<string>();
         // Only accept a plain language tag: it is embedded inside a quoted -f argument.
         if (ProcessArgs.IsSafeToken(ConfigManager.Instance.Config.YtdlpDubLanguage))
@@ -186,6 +205,53 @@ public partial class VideoId
         {
             const string message = "URL is a search query, cannot get video URL.";
             return new(message, false);
+        }
+
+        if (videoInfo.UrlType == UrlType.YouTube)
+        {
+            try
+            {
+                var client = await CreateYouTubeClientAsync();
+                var config = ConfigManager.Instance.Config;
+                var dub = ProcessArgs.IsSafeToken(config.YtdlpDubLanguage) ? config.YtdlpDubLanguage : null;
+                var (streamUrl, success) = await client.GetLegacyStreamUrlAsync(url, avPro,
+                    config.YouTubeMaxResolution, config.YtdlpAllowAV1, config.AllowVP9, dub);
+                if (!success && avPro)
+                {
+                    Log.Warning("AVPro format request failed, retrying with the Unity Player format.");
+                    (streamUrl, success) = await client.GetLegacyStreamUrlAsync(url, false,
+                        config.YouTubeMaxResolution, config.YtdlpAllowAV1, config.AllowVP9, null);
+                }
+
+                if (success) return new(streamUrl, true);
+                return new(string.Empty, false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (ex.Message.Contains("Sign in to confirm you’re not a bot")) // Exact Text, do not modify.
+                    Log.Error("Fix this error by running cookie setup.");
+                else
+                    Log.Warning(ex, "Failed to get YouTube stream URL: {Url}", url);
+                if (avPro)
+                {
+                    Log.Warning("AVPro format request failed, retrying with the Unity Player format.");
+                    try
+                    {
+                        var client = await CreateYouTubeClientAsync();
+                        var config = ConfigManager.Instance.Config;
+                        var (streamUrl, success) = await client.GetLegacyStreamUrlAsync(url, false,
+                            config.YouTubeMaxResolution, config.YtdlpAllowAV1, config.AllowVP9, null);
+                        if (success) return new(streamUrl, true);
+                    }
+                    catch (Exception retryEx) when (retryEx is not OperationCanceledException)
+                    {
+                        Log.Warning(retryEx, "Failed to get YouTube stream URL: {Url}", url);
+                        return new(retryEx.Message, false);
+                    }
+                }
+
+                return new(ex.Message, false);
+            }
         }
 
         var uri = ToUri(url);

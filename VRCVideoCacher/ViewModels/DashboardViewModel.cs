@@ -440,7 +440,7 @@ public partial class DashboardViewModel : ViewModelBase
         if (!confirmed)
             return;
 
-        Program.DeleteCookieFile();
+        await Program.DeleteCookieFileAsync();
         await ValidateCookiesAsync();
     }
 }

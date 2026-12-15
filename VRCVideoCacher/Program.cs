@@ -46,6 +46,11 @@ internal sealed class Program
     public static readonly string DefaultCachePath = Path.Join(GetSystemCacheFolder(), "CachedAssets");
     public static event Action? OnCookiesUpdated;
 
+    private static CookieStore? _cookies;
+
+    public static CookieStore Cookies =>
+        _cookies ??= new(Path.Join(DataPath, "cookies.dat"), YtdlManager.Instance.CookiesPath);
+
     [STAThread]
     public static void Main(string[] args)
     {
@@ -199,6 +204,7 @@ internal sealed class Program
         AppDomain.CurrentDomain.ProcessExit += (_, _) => OnAppQuit();
 
         await VvcConfigService.Instance.GetConfig();
+        await Cookies.LoadAsync();
         if (ConfigManager.Instance.Config.YtdlpAutoUpdate && !LaunchArgs.UseGlobalPath)
         {
             await Task.WhenAll(
@@ -243,26 +249,21 @@ internal sealed class Program
             .WithInterFont()
             .LogToTrace();
 
-    public static void DeleteCookieFile()
+    public static async Task DeleteCookieFileAsync()
     {
-        if (!File.Exists(YtdlManager.Instance.CookiesPath)) return;
-        File.Delete(YtdlManager.Instance.CookiesPath);
+        if (Cookies.Cookies.IsEmpty) return;
+        await Cookies.ClearAsync();
+        await Cookies.FlushAsync();
         Logger.Information("Deleted cookie file.");
     }
 
-    public static bool DoesCookieFileExist() => File.Exists(YtdlManager.Instance.CookiesPath);
+    [PublicAPI]
+    public static Task DeleteCookieFile() => DeleteCookieFileAsync();
 
-    public static bool IsCookiesEnabledAndValid()
-    {
-        if (!ConfigManager.Instance.Config.YtdlpUseCookies)
-            return false;
+    public static bool DoesCookieFileExist() => !Cookies.Cookies.IsEmpty;
 
-        if (!File.Exists(YtdlManager.Instance.CookiesPath))
-            return false;
-
-        var cookies = File.ReadAllText(YtdlManager.Instance.CookiesPath);
-        return IsCookiesValid(cookies);
-    }
+    public static bool IsCookiesEnabledAndValid() =>
+        ConfigManager.Instance.Config.YtdlpUseCookies && Cookies.IsValid;
 
     public static bool IsCookiesValid(string cookies)
     {
@@ -279,35 +280,9 @@ internal sealed class Program
 
         return await Try.Run<bool?>(async () =>
         {
-            var cookieContainer = new CookieContainer();
-            var lines = await File.ReadAllLinesAsync(YtdlManager.Instance.CookiesPath);
-            foreach (var line in lines)
-            {
-                if (string.IsNullOrWhiteSpace(line) || line.StartsWith('#'))
-                    continue;
-
-                var parts = line.Split('\t');
-                if (parts.Length < 7)
-                    continue;
-
-                Try.Run(() =>
-                {
-                    var domain = parts[0];
-                    var path = parts[2];
-                    var secure = parts[3].Equals("TRUE", StringComparison.OrdinalIgnoreCase);
-                    var name = parts[5];
-                    var value = parts[6];
-
-                    cookieContainer.Add(new Cookie(name, value, path, domain)
-                    {
-                        Secure = secure
-                    });
-                });
-            }
-
             using var handler = new HttpClientHandler();
             handler.AllowAutoRedirect = false;
-            handler.CookieContainer = cookieContainer;
+            handler.CookieContainer = Cookies.ToCookieContainer();
             handler.UseCookies = true;
             using var client = new HttpClient(handler);
             client.DefaultRequestHeaders.Add("User-Agent",
@@ -363,6 +338,7 @@ internal sealed class Program
     private static void OnAppQuit()
     {
         Try.Run(ChildProcessTracker.Instance.TerminateAll);
+        Try.Run(() => Cookies.FlushOnExit());
         FileTools.Instance.RestoreAllYtdl();
         Logger.Information("Exiting...");
     }

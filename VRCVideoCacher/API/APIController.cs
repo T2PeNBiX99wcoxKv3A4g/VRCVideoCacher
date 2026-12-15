@@ -34,11 +34,14 @@ public class ApiController : WebApiController
             return;
         }
 
-        // yt-dlp rewrites the cookie jar on exit, so writing it here while a yt-dlp is running would race
+        // yt-dlp rewrites the cookie jar on exit, so updating it while a yt-dlp is running would race
         // it and lose one side's rotated session tokens — which is exactly what gets us bot-checked.
-        // See YtdlCookieJar.
-        using (await YtdlCookieJar.AcquireAsync())
-            await File.WriteAllTextAsync(YtdlManager.Instance.CookiesPath, cookies);
+        // See YtdlCookieJar. The store is the source of truth and flushes the legacy Netscape file.
+        await using (await YtdlCookieJar.AcquireAsync())
+        {
+            await Program.Cookies.ReplaceFromHeaderStringAsync(cookies);
+            await Program.Cookies.FlushAsync();
+        }
 
         HttpContext.Response.StatusCode = 200;
         await HttpContext.SendStringAsync("Cookies received.", "text/plain", Encoding.UTF8);

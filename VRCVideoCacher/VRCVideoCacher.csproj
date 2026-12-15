@@ -195,6 +195,11 @@
     </ItemGroup>
 
     <ItemGroup>
+        <!-- Runtime-agnostic YouTube JS challenge solver scripts (core + bundled meriyah/astring). -->
+        <EmbeddedResource Include="Services\YouTube\scripts\*.mjs"/>
+    </ItemGroup>
+
+    <ItemGroup>
         <!-- The SABR client and its protobuf/UMP types are internal; the tests drive them directly. -->
         <InternalsVisibleTo Include="VRCVideoCacher.Tests"/>
     </ItemGroup>

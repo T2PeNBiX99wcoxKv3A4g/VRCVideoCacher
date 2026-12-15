@@ -7,6 +7,8 @@ using JetBrains.Annotations;
 using VRCVideoCacher.Extensions;
 using VRCVideoCacher.Models;
 using VRCVideoCacher.Services;
+using VRCVideoCacher.Services.Sabr;
+using VRCVideoCacher.Services.YouTube;
 using VRCVideoCacher.Utils;
 
 namespace VRCVideoCacher.YTDL;
@@ -250,8 +252,8 @@ public partial class VideoDownloader
     {
         var url = videoInfo.VideoUrl;
 
-        // Don't run yt-dlp against a video we already know is gone — both to spare the download the two
-        // YouTube hits below (id lookup + download) and to avoid the failure spam that gets us bot-checked.
+        // Don't run extraction against a video we already know is gone — both to spare the download the
+        // two YouTube hits below (id lookup + download) and to avoid the failure spam that gets us bot-checked.
         if (UnavailableVideoCache.IsUnavailable(videoInfo.VideoId))
         {
             Log.Information("Skipping download of known-unavailable YouTube video {VideoId}", videoInfo.VideoId);
@@ -264,133 +266,161 @@ public partial class VideoDownloader
             return Task.FromResult<string?>(null);
         });
 
-        // The id comes from yt-dlp's JSON output and goes onto a command line below — only accept a plain id.
-        if (!ProcessArgs.IsSafeId(videoId))
+        if (videoId is not { } safeVideoId || !ProcessArgs.IsSafeId(safeVideoId))
         {
             Log.Warning("Invalid YouTube URL: {Url}", url);
             return false;
         }
 
         using var tempDir = new TempDir();
-        var tempDownloadMp4Path = Path.Join(tempDir.FullName, TempDownloadMp4Name);
-        var tempDownloadMkvPath = Path.Join(tempDir.FullName, TempDownloadMkvName);
+        var extension = videoInfo.DownloadFormat.ToString().ToLowerInvariant();
+        var tempDownloadPath = Path.Join(tempDir.FullName, $"_tempVideo.{extension}");
 
-        var args = new List<string>();
-
-        using var process = new Process();
-        process.StartInfo = new()
+        try
         {
-            FileName = YtdlManager.Instance.YtdlPath,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
+            var client = await YouTubeClient.CreateDefaultAsync(
+                !SabrExtractor.AccountIsPremium && BgUtilPotProvider.IsReady,
+                Program.IsCookiesEnabledAndValid());
+            var media = await client.GetMediaAsync(url);
+            var config = ConfigManager.Instance.Config;
+            var dub = ProcessArgs.IsSafeToken(config.YtdlpDubLanguage) ? config.YtdlpDubLanguage : null;
+            var (videoSelector, audioSelector) = YouTubeFormatSelector.BuildDownloadSelectors(
+                videoInfo.DownloadFormat == DownloadFormat.MKV, config.YouTubeMaxResolution,
+                config.YtdlpAllowAV1, config.AllowVP9, dub);
+            var video = YouTubeFormatSelector.Select(media.Formats, videoSelector);
+            var audio = YouTubeFormatSelector.Select(media.Formats, audioSelector);
 
-        var maxHeight = ConfigManager.Instance.Config.YouTubeMaxResolution;
-        // The tag is spliced inside a quoted -f argument, so only accept a plain language tag; anything
-        // else falls back to the no-dub formats below.
-        var dubLanguage = ConfigManager.Instance.Config.YtdlpDubLanguage;
-
-        if (videoInfo.DownloadFormat == DownloadFormat.MKV)
-        {
-            // process.StartInfo.Arguments = $"-q -o \"{TempDownloadMp4Path}\" -f \"bv*[height<={maxHeight}][vcodec~='^(avc|h264)']+ba[ext=m4a]/bv*[height<={maxHeight}][vcodec!=av01][vcodec!=vp9.2][protocol^=http]\" --remux-video mp4 {additionalArgs} -- \"{videoId}\"";
-            var audioArg = ProcessArgs.IsSafeToken(dubLanguage)
-                ? $"+(ba[language={dubLanguage}]/ba)[acodec~='^(mp4a|opus)']"
-                : "+ba[acodec~='^(mp4a|opus)']";
-
-            var formatString = "";
-
-            if (ConfigManager.Instance.Config.YtdlpAllowAV1)
-                formatString += $"bv*[height<={maxHeight}][vcodec~='^av01'][dynamic_range='SDR']{audioArg}/";
-
-            if (ConfigManager.Instance.Config.AllowVP9)
-                formatString += $"bv*[height<={maxHeight}][vcodec~='^(vp9|vp09)'][dynamic_range='SDR']{audioArg}/";
-
-            // Always allow downloading H.264 as a backup. If vp9 is disabled we need this,
-            // otherwise we might not be able to download videos without AV1 formats
-            // For the SABR branch of yt-dlp, we don't need a trailing /b here, as we should
-            // always be able to use SABR to download a preferable split format.
-            formatString += $"bv*[height<={maxHeight}][vcodec~='^(h264|avc1)'][dynamic_range='SDR']{audioArg}";
-
-            args.Add($"-o \"{tempDownloadMkvPath}\"");
-            args.Add($"-f \"{formatString}\"");
-            args.Add($"--remux-video mkv");
+            var success = video?.Protocol == "sabr" || audio?.Protocol == "sabr"
+                ? await DownloadYouTubeSabrAsync(url, tempDownloadPath, videoInfo.DownloadFormat == DownloadFormat.MKV,
+                    config.YouTubeMaxResolution, activity, safeVideoId)
+                : await DownloadYouTubeDirectAsync(media, video, audio, tempDownloadPath, videoInfo.DownloadFormat,
+                    activity, safeVideoId);
+            if (!success)
+                return false;
         }
-        else
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Potato mode.
-            var audioArgPotato = ProcessArgs.IsSafeToken(dubLanguage)
-                ? $"+(ba[ext=m4a][language={dubLanguage}]/ba[ext=m4a])"
-                : "+ba[ext=m4a]";
-            args.Add($"-o \"{tempDownloadMp4Path}\"");
-            var potatoMaxHeight = Math.Clamp(maxHeight, 360, 1080);
-            args.Add(
-                $"-f \"bv*[height<={potatoMaxHeight}][vcodec~='^(avc|h264)']{audioArgPotato}/bv*[height<={potatoMaxHeight}][vcodec~='^av01'][dynamic_range='SDR']{audioArgPotato}\"");
-            args.Add("--remux-video mp4");
-            // $@"-f best/bestvideo[height<=?720]+bestaudio {url} " %(id)s.%(ext)s
-        }
-
-        // The transfer can run for minutes. It gets its own cookie jar copy so playback resolution is not
-        // queued behind it; the copy is merged back only if nobody rotated the real jar meanwhile.
-        using var downloadJar = await YtdlCookieJar.AcquireDownloadJarAsync();
-        process.StartInfo.Arguments =
-            YtdlManager.Instance.GenerateYtdlArgs(args, $"-- \"{videoId}\"", downloadJar.CookiesPath);
-        Log.Information("Downloading YouTube Video: {Args}", process.StartInfo.Arguments);
-
-        var progress = new YtdlProgress(activity);
-
-        string error;
-        process.Start();
-        using (var processTracker = ChildProcessTracker.Instance.Tracking(process))
-        {
-            if (processTracker.TrackResult == ChildProcessTracker.TrackResult.Terminating) return false;
-            error = await PumpYtdlpAsync(process, progress);
-            await process.WaitForExitAsync();
-        }
-
-        if (process.ExitCode != 0)
-        {
-            Log.Error("Failed to download YouTube Video: {ExitCode} {Url} {Error}", process.ExitCode, url, error);
-            if (error.Contains("Sign in to confirm you’re not a bot"))
+            if (UnavailableVideoCache.IsUnavailabilityError(ex.Message))
+                UnavailableVideoCache.Mark(safeVideoId);
+            Log.Error(ex, "Failed to download YouTube Video: {Url} {Error}", url, ex.Message);
+            if (ex.Message.Contains("Sign in to confirm you’re not a bot") || ex.Message.Contains("not a bot"))
                 Log.Error(
                     "Fix this error by following these instructions: https://github.com/clienthax/VRCVideoCacherBrowserExtension");
-
             return false;
         }
 
-        await Task.Delay(100);
-
-        var fileName = $"{videoId}.{videoInfo.DownloadFormat.ToString().ToLower()}";
+        var fileName = $"{safeVideoId}.{extension}";
         var filePath = Path.Join(CacheManager.Instance.CachePath, fileName);
         if (File.Exists(filePath))
         {
             Log.Error("File already exists, canceling...");
-            Try.Run(() =>
-            {
-                if (File.Exists(tempDownloadMp4Path))
-                    File.Delete(tempDownloadMp4Path);
-                if (File.Exists(tempDownloadMkvPath))
-                    File.Delete(tempDownloadMkvPath);
-            }).OnFailure(ex => Log.Error(ex, "Failed to delete temp file: {Ex}", ex.ToString()));
             return false;
         }
 
-        if (File.Exists(tempDownloadMp4Path))
-            File.Move(tempDownloadMp4Path, filePath);
-        else if (File.Exists(tempDownloadMkvPath))
-            File.Move(tempDownloadMkvPath, filePath);
-        else
+        if (!File.Exists(tempDownloadPath))
         {
             Log.Error("Failed to download YouTube Video: {Url}", url);
             return false;
         }
 
+        File.Move(tempDownloadPath, filePath);
         CacheManager.Instance.AddToCache(fileName);
         Log.Information("YouTube Video Downloaded: {Url}", $"{ConfigManager.Instance.Config.YtdlpWebServerUrl}/{fileName}");
         return true;
+    }
+
+    private async Task<bool> DownloadYouTubeDirectAsync(YouTubeMedia media, YouTubeFormat? video,
+        YouTubeFormat? audio, string outputPath, DownloadFormat format, StatusActivity activity, string videoId)
+    {
+        var headers = new Dictionary<string, string>
+        {
+            ["User-Agent"] =
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            ["Referer"] = "https://www.youtube.com/"
+        };
+
+        MediaSource Source(string url)
+        {
+            var uri = Uri.TryCreate(url, UriKind.Absolute, out var parsed) ? parsed : null;
+            Func<CancellationToken, Task<string?>>? cookieProvider = null;
+            if (uri is not null && Program.IsCookiesEnabledAndValid())
+                cookieProvider = ct =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var header = Program.Cookies.GetCookieHeader(uri);
+                    return Task.FromResult<string?>(string.IsNullOrEmpty(header) ? null : header);
+                };
+            return new(url, headers, cookieProvider);
+        }
+
+        var sources = new List<MediaSource>();
+        if (video?.Url is { Length: > 0 } videoUrl && video.Protocol != "sabr")
+        {
+            sources.Add(Source(videoUrl));
+            if (!video.IsCombined)
+            {
+                if (audio?.Url is { Length: > 0 } audioUrl && audio.Protocol != "sabr")
+                    sources.Add(Source(audioUrl));
+                else
+                    sources.Clear();
+            }
+        }
+
+        if (sources.Count == 0 && !string.IsNullOrEmpty(media.HlsManifestUrl))
+            sources.Add(Source(media.HlsManifestUrl));
+        if (sources.Count == 0)
+        {
+            Log.Error("Failed to download YouTube Video: no downloadable format for {VideoId}", videoId);
+            return false;
+        }
+
+        var downloader = new DirectMediaDownloader(HttpUtil.DownloadClient, YtdlManager.Instance.FfmpegPath);
+        var result = await downloader.DownloadAsync(sources, outputPath,
+            DownloadOptions.FromConfig(format, useYouTubeLimits: true), new InlineProgress(activity));
+        if (result.Success)
+            return true;
+
+        Log.Error("Failed to download YouTube Video: {VideoId} {Error}", videoId, result.Error);
+        return false;
+    }
+
+    private async Task<bool> DownloadYouTubeSabrAsync(string url, string outputPath, bool isMkv,
+        int maxHeight, StatusActivity activity, string videoId)
+    {
+        var height = isMkv ? maxHeight : Math.Clamp(maxHeight, 360, 1080);
+        var source = await SabrExtractor.ExtractAsync(url, height, YtdlManager.Instance.YtdlPath, null, Log);
+        if (source.IsLive)
+        {
+            Log.Warning("Refusing to cache live YouTube video {VideoId}", videoId);
+            return false;
+        }
+
+        var videoPath = outputPath + ".v.tmp";
+        var audioPath = outputPath + ".a.tmp";
+        using var http = new HttpClient
+        {
+            Timeout = TimeSpan.FromMinutes(15)
+        };
+        await using (var videoStream = File.Create(videoPath))
+        await using (var audioStream = File.Create(audioPath))
+        {
+            var sabr = new SabrClient(http, source, Log,
+                ct => SabrExtractor.ExtractAsync(url, height, YtdlManager.Instance.YtdlPath, null, Log, ct));
+            await sabr.DownloadAsync(audioStream, videoStream, 0, segment =>
+            {
+                if (sabr.DurationMs > 0)
+                    activity.Report((double)segment.StartMs / sabr.DurationMs);
+            });
+        }
+
+        var muxer = new SabrSegmentMuxer(YtdlManager.Instance.FfmpegPath, Log);
+        await muxer.MuxCompleteAsync(videoPath, audioPath, outputPath, container: isMkv ? "mkv" : "mp4");
+        return true;
+    }
+
+    private sealed class InlineProgress(StatusActivity activity) : IProgress<double>
+    {
+        public void Report(double value) => activity.Report(value);
     }
 
     private async Task<bool> DownloadVRDancingVideoWithId(VideoInfo videoInfo, StatusActivity activity)

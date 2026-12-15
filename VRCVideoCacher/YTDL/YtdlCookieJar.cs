@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using System.Text;
+using VRCVideoCacher.Services;
 using VRCVideoCacher.Utils;
 
 namespace VRCVideoCacher.YTDL;
@@ -13,25 +15,31 @@ namespace VRCVideoCacher.YTDL;
 /// rotation is silently lost. The persisted session is then inconsistent, and YouTube answers the next
 /// request with <i>"Sign in to confirm you're not a bot"</i>.
 ///
-/// That is the exact error this app exists to prevent, and we were causing it ourselves — resolving a
-/// URL for playback while the download queue was running hits the jar from two processes at once.
-/// Confirmed empirically: a single <c>yt-dlp -J</c> run changes the file's contents.
-///
-/// Extraction therefore keeps the gate for its (short) lifetime. A long download does NOT: it gets a
-/// snapshot via <see cref="AcquireDownloadJarAsync" /> and merges it back only if nobody else wrote the
-/// jar meanwhile, which keeps the "newest rotation wins" rule without blocking playback for minutes.
-/// Do not hand two processes the same file, and do not discard a download's rotations when the real jar
-/// did not move — both end in a stale session.
+/// The in-memory <see cref="CookieStore" /> is the source of truth while yt-dlp still exists: the gate
+/// exports it to the legacy plaintext jar before yt-dlp starts and re-imports the jar after the process
+/// exits if yt-dlp rotated it. Extraction therefore keeps the gate for its (short) lifetime. A long
+/// download does NOT: it gets a snapshot via <see cref="AcquireDownloadJarAsync" /> and merges it back
+/// only if nobody else wrote the jar meanwhile, which keeps the "newest rotation wins" rule without
+/// blocking playback for minutes.
 /// </summary>
 public static class YtdlCookieJar
 {
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
     /// <summary>Hold this for the whole lifetime of a yt-dlp process, from Start until it has exited.</summary>
-    public static async Task<IDisposable> AcquireAsync(CancellationToken ct = default)
+    public static async Task<YtdlCookieLease> AcquireAsync(CancellationToken ct = default)
     {
-        await Gate.WaitAsync(ct);
-        return new Releaser();
+        await Gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var exportedHash = await ExportCanonicalAsync(ct).ConfigureAwait(false);
+            return new(exportedHash);
+        }
+        catch
+        {
+            Gate.Release();
+            throw;
+        }
     }
 
     /// <summary>
@@ -39,30 +47,10 @@ public static class YtdlCookieJar
     ///     There is no shared jar to corrupt in that case, so serialising every invocation would only
     ///     slow down users who intentionally run without cookies.
     /// </summary>
-    public static Task<IDisposable> AcquireIfNeededAsync(CancellationToken ct = default) =>
+    public static Task<YtdlCookieLease> AcquireIfNeededAsync(CancellationToken ct = default) =>
         Program.IsCookiesEnabledAndValid()
             ? AcquireAsync(ct)
-            : Task.FromResult<IDisposable>(NoOpReleaser.Instance);
-
-    private sealed class Releaser : IDisposable
-    {
-        private int _released;
-
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _released, 1) == 0)
-                Gate.Release();
-        }
-    }
-
-    private sealed class NoOpReleaser : IDisposable
-    {
-        public static readonly NoOpReleaser Instance = new();
-
-        public void Dispose()
-        {
-        }
-    }
+            : Task.FromResult(YtdlCookieLease.NoOp);
 
     /// <summary>
     /// Gives a long-running download its OWN copy of the jar, so it does not hold <see cref="AcquireAsync" />
@@ -80,10 +68,12 @@ public static class YtdlCookieJar
 
         var canonical = YtdlManager.Instance.CookiesPath;
         byte[] snapshot;
-        await Gate.WaitAsync(ct);
+        string exportedHash;
+        await Gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            snapshot = await File.ReadAllBytesAsync(canonical, ct);
+            exportedHash = await ExportCanonicalAsync(ct).ConfigureAwait(false);
+            snapshot = await File.ReadAllBytesAsync(canonical, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -91,14 +81,109 @@ public static class YtdlCookieJar
         }
 
         var path = Path.Join(Path.GetTempPath(), $"vvc-cookies-{Guid.NewGuid():N}.txt");
-        await File.WriteAllBytesAsync(path, snapshot, ct);
-        return new DownloadJar(path, canonical, Convert.ToHexString(SHA256.HashData(snapshot)));
+        await File.WriteAllBytesAsync(path, snapshot, ct).ConfigureAwait(false);
+        return new DownloadJar(path, canonical, Hash(snapshot), exportedHash);
+    }
+
+    private static string CanonicalPath => YtdlManager.Instance.CookiesPath;
+
+    private static string Hash(byte[] data) => Convert.ToHexString(SHA256.HashData(data));
+
+    private static async Task<string> ExportCanonicalAsync(CancellationToken ct)
+    {
+        var bytes = Encoding.UTF8.GetBytes(Program.Cookies.ExportNetscape());
+        await File.WriteAllBytesAsync(CanonicalPath, bytes, ct).ConfigureAwait(false);
+        return Hash(bytes);
+    }
+
+    private static async Task ReimportCanonicalIfChangedAsync(string exportedHash)
+    {
+        try
+        {
+            var path = CanonicalPath;
+            if (!File.Exists(path))
+                return;
+            var bytes = await File.ReadAllBytesAsync(path).ConfigureAwait(false);
+            if (Hash(bytes) == exportedHash)
+                return;
+
+            await Program.Cookies.ReplaceFromNetscapeAsync(Encoding.UTF8.GetString(bytes)).ConfigureAwait(false);
+            await Program.Cookies.FlushAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Program.Logger.Warning(ex, "Failed to re-import the cookie jar written by yt-dlp");
+        }
+    }
+
+    private static void ReimportCanonicalIfChangedSync(string exportedHash)
+    {
+        try
+        {
+            var path = CanonicalPath;
+            if (!File.Exists(path))
+                return;
+            var bytes = File.ReadAllBytes(path);
+            if (Hash(bytes) == exportedHash)
+                return;
+
+            Program.Cookies.ReplaceFromNetscapeSync(Encoding.UTF8.GetString(bytes));
+            Program.Cookies.FlushOnExit();
+        }
+        catch (Exception ex)
+        {
+            Program.Logger.Warning(ex, "Failed to re-import the cookie jar written by yt-dlp");
+        }
+    }
+
+    /// <summary>Gate lease; re-imports yt-dlp's rotated cookie jar before releasing the gate.</summary>
+    public sealed class YtdlCookieLease : IDisposable, IAsyncDisposable
+    {
+        internal static readonly YtdlCookieLease NoOp = new(null);
+
+        private readonly string? _exportedHash;
+        private int _released;
+
+        internal YtdlCookieLease(string? exportedHash) => _exportedHash = exportedHash;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) != 0)
+                return;
+            if (_exportedHash is null)
+                return;
+            try
+            {
+                ReimportCanonicalIfChangedSync(_exportedHash);
+            }
+            finally
+            {
+                Gate.Release();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _released, 1) != 0)
+                return;
+            if (_exportedHash is null)
+                return;
+            try
+            {
+                await ReimportCanonicalIfChangedAsync(_exportedHash).ConfigureAwait(false);
+            }
+            finally
+            {
+                Gate.Release();
+            }
+        }
     }
 
     /// <summary>A private cookie jar for one download process; see <see cref="AcquireDownloadJarAsync" />.</summary>
-    public sealed class DownloadJar(string? path, string? canonicalPath, string? snapshotHash) : IDisposable
+    public sealed class DownloadJar(string? path, string? canonicalPath, string? snapshotHash, string? exportedHash)
+        : IDisposable, IAsyncDisposable
     {
-        public static DownloadJar None { get; } = new(null, null, null);
+        public static DownloadJar None { get; } = new(null, null, null, null);
 
         private int _disposed;
 
@@ -107,9 +192,8 @@ public static class YtdlCookieJar
 
         public void Dispose()
         {
-            if (path is null || canonicalPath is null || snapshotHash is null)
+            if (path is null || canonicalPath is null || snapshotHash is null || exportedHash is null)
                 return;
-
             if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 return;
 
@@ -119,12 +203,13 @@ public static class YtdlCookieJar
                 Gate.Wait();
                 try
                 {
-                    var current = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(canonicalPath)));
+                    var current = Hash(File.ReadAllBytes(canonicalPath));
                     if (current == snapshotHash)
                         File.Copy(path, canonicalPath, overwrite: true);
                     else
                         Program.Logger.Debug(
                             "Cookie jar changed while the download ran; keeping the fresher jar");
+                    ReimportCanonicalIfChangedSync(exportedHash);
                 }
                 finally
                 {
@@ -138,6 +223,41 @@ public static class YtdlCookieJar
             finally
             {
                 DeleteSnapshot(path);
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (path is null || canonicalPath is null || snapshotHash is null || exportedHash is null)
+                return;
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+
+            try
+            {
+                await Gate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    var current = Hash(await File.ReadAllBytesAsync(canonicalPath).ConfigureAwait(false));
+                    if (current == snapshotHash)
+                        File.Copy(path, canonicalPath, overwrite: true);
+                    else
+                        Program.Logger.Debug(
+                            "Cookie jar changed while the download ran; keeping the fresher jar");
+                    await ReimportCanonicalIfChangedAsync(exportedHash).ConfigureAwait(false);
+                }
+                finally
+                {
+                    Gate.Release();
+                }
+            }
+            catch (Exception ex)
+            {
+                Program.Logger.Warning(ex, "Failed to merge the cookie jar written by a download");
+            }
+            finally
+            {
+                await DeleteSnapshotAsync(path);
             }
         }
 
@@ -158,10 +278,33 @@ public static class YtdlCookieJar
                 {
                     return;
                 }
-                catch (Exception ex) when (attempt < 4)
+                catch (Exception) when (attempt < 4)
                 {
-                    Thread.Sleep(100);
-                    if (attempt == 3) Program.Logger.Warning(ex, "Failed to delete the temporary cookie jar");
+                    Thread.Yield();
+                }
+                catch (Exception ex)
+                {
+                    Program.Logger.Warning(ex, "Failed to delete the temporary cookie jar {Path}", path);
+                }
+            }
+        }
+
+        private static async Task DeleteSnapshotAsync(string path)
+        {
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    File.Delete(path);
+                    return;
+                }
+                catch (FileNotFoundException)
+                {
+                    return;
+                }
+                catch (Exception) when (attempt < 4)
+                {
+                    await Task.Delay(100).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {

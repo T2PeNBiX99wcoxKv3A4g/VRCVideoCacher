@@ -134,16 +134,19 @@ internal sealed class SabrSegmentMuxer(string ffmpegPath, ILogger log)
     /// cached file is built straight from the fragments we streamed with no separate audio fetch.
     /// </summary>
     public async Task MuxCompleteAsync(string videoTrackPath, string audioTrackPath, string outputPath,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string container = "mp4")
     {
         // -f mp4 is NOT optional: the caller writes to a "<id>.mp4.part" temp path, and ffmpeg picks the
         // muxer from the file EXTENSION — ".part" is unknown, so without an explicit format it fails with
         // "Unable to choose an output format", the whole cache-convergence write dies, and the video is
         // re-downloaded from scratch instead of being written once from the fragments we already have.
         // +faststart puts the moov up front so the file is seekable from the first byte over HTTP.
+        var formatArgs = container.Equals("mkv", StringComparison.OrdinalIgnoreCase)
+            ? "-f matroska"
+            : "-movflags +faststart -f mp4";
         await RunFfmpegAsync(
             $"-y -loglevel error -i \"{videoTrackPath}\" -i \"{audioTrackPath}\" " +
-            $"-map 0:v:0 -map 1:a:0 -c copy -movflags +faststart -f mp4 \"{outputPath}\"", ct);
+            $"-map 0:v:0 -map 1:a:0 -c copy {formatArgs} \"{outputPath}\"", ct);
     }
 
     private static async Task WriteConcatenatedAsync(string path, byte[] init, IReadOnlyList<byte[]> fragments,

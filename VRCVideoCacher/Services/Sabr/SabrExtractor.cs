@@ -1,9 +1,7 @@
-using System.Diagnostics;
-using System.Text;
 using Newtonsoft.Json.Linq;
 using Serilog;
+using VRCVideoCacher.Services.YouTube;
 using VRCVideoCacher.Utils;
-using VRCVideoCacher.YTDL;
 
 namespace VRCVideoCacher.Services.Sabr;
 
@@ -91,7 +89,7 @@ internal static class SabrExtractor
             throw new SabrException(
                 "PO token provider (bgutil) is not ready, so the web SABR client cannot be used.");
 
-        var json = await RunYtdlpAsync(videoUrl, ytdlpPath, cookiesPath, log, ct, usePotProvider);
+        var json = await ExtractJsonAsync(videoUrl, log, ct, usePotProvider);
 
         var videoId = json["id"]?.Value<string>()
                       ?? throw new SabrException("yt-dlp returned no video id");
@@ -402,65 +400,23 @@ internal static class SabrExtractor
         };
     }
 
-    private static async Task<JObject> RunYtdlpAsync(string videoUrl, string ytdlpPath, string? cookiesPath,
-        ILogger log, CancellationToken ct, bool usePotProvider)
+    private static async Task<JObject> ExtractJsonAsync(string videoUrl, ILogger log, CancellationToken ct,
+        bool usePotProvider)
     {
-        var args = new StringBuilder();
-        // formats=duplicate exposes the SABR variants alongside the normal ones. player_client=web pins us
-        // to the web client, whose SABR formats require a GVS PO token (non-Premium) that bgutil supplies.
-        args.Append("-J --no-playlist --no-warnings --extractor-args \"youtube:formats=duplicate;player_client=web\" ");
-        // The web client's streaming URL carries an 'n' challenge yt-dlp must descramble during extraction,
-        // which needs a JS runtime. (android_vr didn't — REQUIRE_JS_PLAYER was false there.)
-        if (File.Exists(YtdlManager.Instance.DenoPath))
-            args.Append($"--js-runtimes deno:\"{YtdlManager.Instance.DenoPath}\" ");
-        // The bgutil PO token plugin: point yt-dlp at the plugin search dir (--plugin-dirs; yt-dlp finds
-        // <dir>/yt-dlp-plugins/yt_dlp_plugins under it) and tell the plugin where the server is. We pass
-        // base_url explicitly rather than relying on the plugin's auto-detect default (127.0.0.1) — the
-        // server binds IPv6 "::", so a bare 127.0.0.1 is refused on Windows; "localhost" (the
-        // SabrPotBaseUrl default) resolves to both families and connects. See ConfigManager.
-        // Skipped entirely for a Premium account, which needs no GVS PO token — so yt-dlp mints none.
-        if (usePotProvider)
-            foreach (var potArg in BgUtilPotProvider.ExtractorArgs)
-                args.Append(potArg).Append(' ');
-        if (!string.IsNullOrEmpty(cookiesPath) && File.Exists(cookiesPath))
-            args.Append($"--cookies \"{cookiesPath}\" ");
-        // Operator overrides for the SABR extraction specifically (separate from YtdlpAdditionalArgs,
-        // which is for the non-SABR path). Appended last so they can override the defaults above.
-        if (!string.IsNullOrWhiteSpace(ConfigManager.Instance.Config.SabrAdditionalArgs))
-            args.Append($"{ConfigManager.Instance.Config.SabrAdditionalArgs.Trim()} ");
-        // SECURITY: never interpolate the URL raw — a '"' in it could append yt-dlp options (--exec = RCE).
-        args.Append(ProcessArgs.UrlArg(videoUrl));
-
-        using var process = new Process();
-        process.StartInfo = new()
+        try
         {
-            FileName = ytdlpPath,
-            Arguments = args.ToString(),
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8
-        };
-
-        // yt-dlp rewrites the cookie jar on exit; two of them at once corrupt the session and get us
-        // bot-checked. This shares the gate with the app's other yt-dlp calls. See YtdlCookieJar.
-        using var cookieJar = await YtdlCookieJar.AcquireIfNeededAsync(ct);
-
-        log.Debug("[sabr-extract] {File} {Args}", Path.GetFileName(ytdlpPath), args);
-        process.Start();
-        using var processTracker = ChildProcessTracker.Instance.Tracking(process);
-        if (processTracker.TrackResult == ChildProcessTracker.TrackResult.Terminating) return new();
-        var stdout = process.StandardOutput.ReadToEndAsync(ct);
-        var stderr = process.StandardError.ReadToEndAsync(ct);
-        await process.WaitForExitAsync(ct);
-        var output = await stdout;
-        var error = await stderr;
-
-        if (process.ExitCode != 0)
-            throw new SabrException($"yt-dlp extraction failed (exit {process.ExitCode}): {error.Trim()} {output.Trim()}");
-
-        return JObject.Parse(output);
+            var client = await YouTubeClient.CreateDefaultAsync(usePotProvider, Program.IsCookiesEnabledAndValid(), ct,
+                YouTubeClientProfile.Web, YouTubeClientProfile.Web);
+            log.Debug("[sabr-extract] extracting {Url} (pot={Pot})", videoUrl, usePotProvider);
+            return await client.GetYtDlpJsonAsync(videoUrl, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new SabrException($"YouTube extraction failed: {ex.Message}");
+        }
     }
 }
