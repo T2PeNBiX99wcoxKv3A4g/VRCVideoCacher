@@ -88,7 +88,7 @@ public partial class YtdlManager
     }
 
     [PublicAPI]
-    public string GenerateYtdlArgs(List<string> args, string urlArg)
+    public string GenerateYtdlArgs(List<string> args, string urlArg, string? cookiesPath = null)
     {
         var globalArgs = new List<string>
         {
@@ -112,7 +112,7 @@ public partial class YtdlManager
             Log.Error("Deno runtime not found at path: {DenoPath}", DenoPath);
 
         if (Program.IsCookiesEnabledAndValid())
-            args.Add($"--cookies \"{CookiesPath}\"");
+            args.Add($"--cookies \"{cookiesPath ?? CookiesPath}\"");
 
         if (!string.IsNullOrEmpty(ConfigManager.Instance.Config.YtdlpAdditionalArgs))
             args.Add(ConfigManager.Instance.Config.YtdlpAdditionalArgs);

@@ -333,23 +333,22 @@ public partial class VideoDownloader
             // $@"-f best/bestvideo[height<=?720]+bestaudio {url} " %(id)s.%(ext)s
         }
 
-        process.StartInfo.Arguments = YtdlManager.Instance.GenerateYtdlArgs(args, $"-- \"{videoId}\"");
+        // The transfer can run for minutes. It gets its own cookie jar copy so playback resolution is not
+        // queued behind it; the copy is merged back only if nobody rotated the real jar meanwhile.
+        using var downloadJar = await YtdlCookieJar.AcquireDownloadJarAsync();
+        process.StartInfo.Arguments =
+            YtdlManager.Instance.GenerateYtdlArgs(args, $"-- \"{videoId}\"", downloadJar.CookiesPath);
         Log.Information("Downloading YouTube Video: {Args}", process.StartInfo.Arguments);
 
         var progress = new YtdlProgress(activity);
 
-        // yt-dlp rewrites the cookie jar on exit; overlapping this download with a URL resolution
-        // corrupts the session and gets us bot-checked. See YtdlCookieJar.
         string error;
-        using (await YtdlCookieJar.AcquireIfNeededAsync())
+        process.Start();
+        using (var processTracker = ChildProcessTracker.Instance.Tracking(process))
         {
-            process.Start();
-            using (var processTracker = ChildProcessTracker.Instance.Tracking(process))
-            {
-                if (processTracker.TrackResult == ChildProcessTracker.TrackResult.Terminating) return false;
-                error = await PumpYtdlpAsync(process, progress);
-                await process.WaitForExitAsync();
-            }
+            if (processTracker.TrackResult == ChildProcessTracker.TrackResult.Terminating) return false;
+            error = await PumpYtdlpAsync(process, progress);
+            await process.WaitForExitAsync();
         }
 
         if (process.ExitCode != 0)
