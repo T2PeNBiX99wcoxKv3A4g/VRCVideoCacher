@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Avalonia;
@@ -8,6 +9,8 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Jeek.Avalonia.Localization;
 using JetBrains.Annotations;
+using VRCVideoCacher.Database;
+using VRCVideoCacher.Database.Models;
 using VRCVideoCacher.Models;
 using VRCVideoCacher.Services;
 using VRCVideoCacher.Utils;
@@ -17,6 +20,8 @@ namespace VRCVideoCacher.ViewModels;
 
 public partial class CacheItemViewModel : ViewModelBase
 {
+    private static readonly string[] SizeSuffixes = ["B", "KB", "MB", "GB"];
+
     public string FileName { get; init; } = string.Empty;
     public string VideoId { get; init; } = string.Empty;
     public long Size { get; init; }
@@ -35,25 +40,31 @@ public partial class CacheItemViewModel : ViewModelBase
     // Event to notify parent when item is deleted
     public event Action<CacheItemViewModel>? OnDeleted;
 
-    public async Task LoadMetadataAsync()
+    public async Task LoadMetadataAsync(VideoInfoCache? cachedMeta = null)
     {
         if (NicoVideoApiService.Instance.IsValidVideoId(VideoId))
             Type = UrlType.NicoVideo;
         else if (VideoId.Length == 11)
             Type = UrlType.YouTube;
 
-        // Load from DB
-        var videoInfo = Type switch
-        {
-            UrlType.YouTube => await YouTubeMetadataService.GetVideoMetadataAsync(VideoId),
-            UrlType.NicoVideo => await NicoVideoApiService.Instance.GetVideoMetadataAsync(VideoId),
-            _ => null
-        };
+        // A complete preloaded row saves a per-item database query; only incomplete/missing rows hit the service.
+        var hasCompleteMeta = cachedMeta != null &&
+                              Type is UrlType.YouTube or UrlType.NicoVideo &&
+                              !string.IsNullOrEmpty(cachedMeta.Title) &&
+                              !string.IsNullOrEmpty(cachedMeta.Author);
+        var videoInfo = hasCompleteMeta
+            ? cachedMeta
+            : Type switch
+            {
+                UrlType.YouTube => await YouTubeMetadataService.GetVideoMetadataAsync(VideoId),
+                UrlType.NicoVideo => await NicoVideoApiService.Instance.GetVideoMetadataAsync(VideoId),
+                _ => null
+            };
 
         if (videoInfo != null)
         {
             Type = videoInfo.Type;
-            if (!string.IsNullOrEmpty(videoInfo.Title))
+            if (!string.IsNullOrEmpty(videoInfo.Title) && Title != videoInfo.Title)
             {
                 Title = videoInfo.Title;
                 OnPropertyChanged(nameof(DisplayTitle));
@@ -128,12 +139,11 @@ public partial class CacheItemViewModel : ViewModelBase
 
     private static string FormatSize(long bytes)
     {
-        string[] suffixes = ["B", "KB", "MB", "GB"];
         if (bytes == 0) return "0 B";
         var mag = (int)Math.Log(bytes, 1024);
-        mag = Math.Min(mag, suffixes.Length - 1);
+        mag = Math.Min(mag, SizeSuffixes.Length - 1);
         var adjustedSize = bytes / Math.Pow(1024, mag);
-        return $"{adjustedSize:N2} {suffixes[mag]}";
+        return $"{adjustedSize:N2} {SizeSuffixes[mag]}";
     }
 }
 
@@ -147,42 +157,64 @@ public partial class CacheBrowserViewModel : ViewModelBase
     public ObservableCollection<CacheItemViewModel> CachedVideos { get; } = [];
     public ObservableCollection<CacheItemViewModel> FilteredVideos { get; } = [];
 
+    private readonly ConcurrentQueue<(string FileName, CacheChangeType ChangeType)> _pendingChanges = new();
+    private int _changeFlushScheduled;
+
     public CacheBrowserViewModel() => CacheManager.OnCacheChanged += OnCacheChanged;
 
     private void OnCacheChanged(string fileName, CacheChangeType changeType)
     {
-        Dispatcher.UIThread.Post(() => HandleCacheChange(fileName, changeType));
+        _pendingChanges.Enqueue((fileName, changeType));
+        if (Interlocked.Exchange(ref _changeFlushScheduled, 1) == 0)
+            Dispatcher.UIThread.Post(FlushPendingChanges);
     }
 
-    private void HandleCacheChange(string fileName, CacheChangeType changeType)
+    private void FlushPendingChanges()
     {
-        switch (changeType)
+        Interlocked.Exchange(ref _changeFlushScheduled, 0);
+        var cache = CacheManager.Instance;
+        var changed = false;
+        List<CacheItemViewModel>? added = null;
+        while (_pendingChanges.TryDequeue(out var change))
         {
-            case CacheChangeType.Added:
+            switch (change.ChangeType)
             {
-                var cache = CacheManager.Instance.GetCachedAsset(fileName);
-                if (cache == null || CachedVideos.Any(v => v.FileName == fileName))
-                    return;
+                case CacheChangeType.Added:
+                {
+                    var asset = cache.GetCachedAsset(change.FileName);
+                    if (asset == null || CachedVideos.Any(v => v.FileName == change.FileName))
+                        continue;
 
-                var item = CreateItem(fileName, cache);
-                InsertItem(item);
-                ApplyFilter();
-                _ = LoadMetadataAsync([item]);
-                break;
+                    var item = CreateItem(change.FileName, asset);
+                    InsertItem(item);
+                    (added ??= []).Add(item);
+                    changed = true;
+                    break;
+                }
+                case CacheChangeType.Removed:
+                {
+                    var item = CachedVideos.FirstOrDefault(v => v.FileName == change.FileName);
+                    if (item != null && CachedVideos.Remove(item))
+                    {
+                        added?.RemoveAll(v => v.FileName == change.FileName);
+                        changed = true;
+                    }
+                    break;
+                }
+                case CacheChangeType.Cleared:
+                    CachedVideos.Clear();
+                    added?.Clear();
+                    changed = true;
+                    break;
             }
-            case CacheChangeType.Removed:
-            {
-                var item = CachedVideos.FirstOrDefault(v => v.FileName == fileName);
-                if (item != null && CachedVideos.Remove(item))
-                    ApplyFilter();
-                break;
-            }
-            case CacheChangeType.Cleared:
-                CachedVideos.Clear();
-                FilteredVideos.Clear();
-                StatusText = string.Format(Localizer.Get("VideosCountFormat"), 0, 0);
-                break;
         }
+
+        if (!changed)
+            return;
+
+        ApplyFilter();
+        if (added is { Count: > 0 })
+            _ = LoadMetadataAsync(added);
     }
 
     private CacheItemViewModel CreateItem(string fileName, VideoCache cache)
@@ -216,15 +248,13 @@ public partial class CacheBrowserViewModel : ViewModelBase
     {
         FilteredVideos.Clear();
 
-        var filter = SearchFilter.ToLowerInvariant().Trim();
+        var filter = SearchFilter.Trim();
         foreach (var video in CachedVideos)
-            if (string.IsNullOrEmpty(filter) ||
-                video.FileName.ToLowerInvariant().Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-                video.VideoId.ToLowerInvariant().Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+            if (filter.Length == 0 ||
+                video.FileName.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                video.VideoId.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
                 !string.IsNullOrEmpty(video.Title) &&
-                video.Title.ToLowerInvariant().Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-                !string.IsNullOrEmpty(video.DisplayTitle) && video.DisplayTitle.ToLowerInvariant()
-                    .Contains(filter, StringComparison.OrdinalIgnoreCase))
+                video.Title.Contains(filter, StringComparison.OrdinalIgnoreCase))
                 FilteredVideos.Add(video);
 
         StatusText = string.Format(Localizer.Get("VideosCountFormat"), FilteredVideos.Count, CachedVideos.Count);
@@ -237,15 +267,16 @@ public partial class CacheBrowserViewModel : ViewModelBase
         FilteredVideos.Clear();
 
         var itemsToLoad = new List<CacheItemViewModel>();
+        var cache = CacheManager.Instance;
 
-        foreach (var (fileName, cache) in CacheManager.Instance.GetCachedAssets()
+        foreach (var (fileName, cacheEntry) in cache.GetCachedAssets()
                      .OrderByDescending(x => x.Value.LastModified))
         {
             // Filter out non-video files like index.html
             if (fileName.Equals("index.html", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            var item = CreateItem(fileName, cache);
+            var item = CreateItem(fileName, cacheEntry);
             CachedVideos.Add(item);
             itemsToLoad.Add(item);
         }
@@ -260,12 +291,22 @@ public partial class CacheBrowserViewModel : ViewModelBase
     private async Task LoadMetadataAsync(IReadOnlyCollection<CacheItemViewModel> items)
     {
         var updatedTitle = 0;
+        Dictionary<string, VideoInfoCache> metadata;
+        try
+        {
+            metadata = await DatabaseManager.GetVideoInfoCachesAsync(
+                items.Select(item => item.VideoId).Distinct());
+        }
+        catch
+        {
+            metadata = [];
+        }
 
         await Parallel.ForEachAsync(items, new ParallelOptions { MaxDegreeOfParallelism = 4 },
             async (item, _) =>
             {
                 var previousTitle = item.Title;
-                await item.LoadMetadataAsync();
+                await item.LoadMetadataAsync(metadata.GetValueOrDefault(item.VideoId));
                 if (item.Title != previousTitle)
                     Interlocked.Exchange(ref updatedTitle, 1);
             });

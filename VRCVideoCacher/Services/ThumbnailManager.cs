@@ -40,16 +40,24 @@ public static class ThumbnailManager
 
         // A half-written JPEG would otherwise be treated as a valid cache entry forever.
         var tempPath = $"{thumbnailPath}.part";
+        var moved = false;
 
         try
         {
-            using var response = await HttpUtil.HttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+            // Serialize downloads for the same video so concurrent metadata loaders (cache browser, history,
+            // downloader) don't race on the same .part file or fetch the same image twice.
+            using var lease = await AcquireThumbnailGateAsync(thumbnailPath, ct).ConfigureAwait(false);
+            if (File.Exists(thumbnailPath))
+                return null;
+
+            using var response = await HttpUtil.HttpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)
+                .ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
 
             bool complete;
-            await using (var data = await response.Content.ReadAsStreamAsync(ct))
+            await using (var data = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
             await using (var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
-                complete = await SafeCopy.TryCopyAsync(data, fileStream, MaxThumbnailBytes, ct);
+                complete = await SafeCopy.TryCopyAsync(data, fileStream, MaxThumbnailBytes, ct).ConfigureAwait(false);
 
             // The URL comes from a remote API, so neither its length nor its content is trustworthy: refuse
             // anything oversized or that is not actually an image before it becomes a cache entry.
@@ -60,6 +68,7 @@ public static class ThumbnailManager
             }
 
             File.Move(tempPath, thumbnailPath, true);
+            moved = true;
             return thumbnailPath;
         }
         catch (Exception ex)
@@ -69,8 +78,67 @@ public static class ThumbnailManager
         }
         finally
         {
-            if (File.Exists(tempPath))
+            if (!moved && File.Exists(tempPath))
                 Try.Run(() => File.Delete(tempPath));
+        }
+    }
+
+    private sealed class ThumbnailGate
+    {
+        public readonly SemaphoreSlim Semaphore = new(1, 1);
+        public int Users;
+    }
+
+    private static readonly Lock GateLock = new();
+    private static readonly Dictionary<string, ThumbnailGate> Gates = new();
+
+    private static async Task<IDisposable> AcquireThumbnailGateAsync(string key, CancellationToken ct)
+    {
+        ThumbnailGate gate;
+        lock (GateLock)
+        {
+            if (!Gates.TryGetValue(key, out gate!))
+            {
+                gate = new();
+                Gates[key] = gate;
+            }
+            gate.Users++;
+        }
+
+        try
+        {
+            await gate.Semaphore.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            ReleaseThumbnailGate(key, gate, acquired: false);
+            throw;
+        }
+
+        return new Lease(key, gate);
+    }
+
+    private static void ReleaseThumbnailGate(string key, ThumbnailGate gate, bool acquired)
+    {
+        if (acquired)
+            gate.Semaphore.Release();
+        lock (GateLock)
+        {
+            if (--gate.Users != 0) return;
+            Gates.Remove(key);
+            gate.Semaphore.Dispose();
+        }
+    }
+
+    private sealed class Lease(string key, ThumbnailGate gate) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+            ReleaseThumbnailGate(key, gate, acquired: true);
         }
     }
 

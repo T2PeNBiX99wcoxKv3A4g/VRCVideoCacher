@@ -62,8 +62,18 @@ public partial class DashboardViewModel : ViewModelBase
     private static readonly string[] ToolKeys =
         [ToolVerifier.FfmpegKey, ToolVerifier.JsRuntimeKey, ToolVerifier.DenoKey, ToolVerifier.PotProviderKey];
 
-    // Which of the above are currently downloading/provisioning (from StatusService). Only touched on the UI thread.
-    private HashSet<string> _activeToolKeys = [];
+    // Which of the above are currently downloading/provisioning (from StatusService). Only published as a new
+    // immutable-after-publication set, so the event handler can cheaply compare before marshalling to the UI.
+    private volatile HashSet<string> _activeToolKeys = [];
+
+    private readonly Lock _cookieValidationGate = new();
+    private Task? _cookieValidationTask;
+    private volatile bool _cookieValidationPending;
+    private Task? _verifyToolsTask;
+    private bool _verifyToolsPending;
+    private int _cacheStatsScheduled;
+
+    private static readonly Lazy<Task<bool>> HasAmdGpuTask = new(() => Task.Run(() => GpuCheck.HasAmdGpu));
 
     public DashboardViewModel()
     {
@@ -146,7 +156,13 @@ public partial class DashboardViewModel : ViewModelBase
 
     private void OnCacheChanged(string fileName, CacheChangeType changeType)
     {
-        Dispatcher.UIThread.InvokeAsync(RefreshCacheStats);
+        if (Interlocked.Exchange(ref _cacheStatsScheduled, 1) != 0)
+            return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            Interlocked.Exchange(ref _cacheStatsScheduled, 0);
+            RefreshCacheStats();
+        });
     }
 
     private void OnDownloadStarted(VideoInfo video)
@@ -166,22 +182,24 @@ public partial class DashboardViewModel : ViewModelBase
 
     private void OnConfigChanged()
     {
-        Dispatcher.UIThread.InvokeAsync(() =>
+        Dispatcher.UIThread.Post(() =>
         {
-            ServerUrl = ConfigManager.Instance.Config.YtdlpWebServerUrl;
-            MaxCacheSize = ConfigManager.Instance.Config.CacheMaxSizeInGb;
+            var config = ConfigManager.Instance.Config;
+            ServerUrl = config.YtdlpWebServerUrl;
+            MaxCacheSize = config.CacheMaxSizeInGb;
+            _ = ValidateCookiesAsync();
+            _ = VerifyTools();
         });
-        _ = ValidateCookiesAsync();
-        Dispatcher.UIThread.Post(() => _ = VerifyTools());
     }
 
     [RelayCommand]
     private void RefreshData()
     {
         RefreshCacheStats();
-        DownloadQueueCount = VideoDownloader.Instance.GetQueueCount();
+        var downloader = VideoDownloader.Instance;
+        DownloadQueueCount = downloader.GetQueueCount();
 
-        var currentDownload = VideoDownloader.Instance.GetCurrentDownload();
+        var currentDownload = downloader.GetCurrentDownload();
         CurrentDownloadText = currentDownload != null
             ? $"{currentDownload.UrlType}: {currentDownload.VideoId}"
             : Localizer.Get("None");
@@ -191,7 +209,28 @@ public partial class DashboardViewModel : ViewModelBase
     }
 
     [RelayCommand]
-    private async Task VerifyTools()
+    private Task VerifyTools()
+    {
+        if (_verifyToolsTask is { IsCompleted: false })
+        {
+            _verifyToolsPending = true;
+            return _verifyToolsTask;
+        }
+
+        _verifyToolsTask = RunVerifyToolsAsync();
+        return _verifyToolsTask;
+    }
+
+    private async Task RunVerifyToolsAsync()
+    {
+        do
+        {
+            _verifyToolsPending = false;
+            await VerifyToolsCoreAsync();
+        } while (_verifyToolsPending);
+    }
+
+    private async Task VerifyToolsCoreAsync()
     {
         var active = StatusService.ActiveKeys();
         _activeToolKeys = active;
@@ -319,34 +358,40 @@ public partial class DashboardViewModel : ViewModelBase
 
     private void OnToolActivityChanged()
     {
-        Dispatcher.UIThread.InvokeAsync(async () =>
+        var active = StatusService.ActiveKeys();
+        // Progress updates fire this a lot; ignore ticks that don't change which tools are active without
+        // marshalling a callback onto the UI thread.
+        if (active.SetEquals(_activeToolKeys))
+            return;
+
+        Dispatcher.UIThread.Post(() => _ = ApplyToolActivityAsync(active));
+    }
+
+    private async Task ApplyToolActivityAsync(HashSet<string> active)
+    {
+        var previous = _activeToolKeys;
+        if (active.SetEquals(previous))
+            return;
+
+        _activeToolKeys = active;
+        foreach (var key in ToolKeys)
         {
-            var active = StatusService.ActiveKeys();
-            // Ignore ticks that don't change which tools are active (progress updates fire this a lot).
-            if (active.SetEquals(_activeToolKeys))
-                return;
-
-            foreach (var key in ToolKeys)
+            var isActive = active.Contains(key);
+            var wasActive = previous.Contains(key);
+            switch (isActive)
             {
-                var isActive = active.Contains(key);
-                var wasActive = _activeToolKeys.Contains(key);
-                switch (isActive)
-                {
-                    case true when !wasActive:
-                        MarkDownloading(key);
-                        if (key == ToolVerifier.DenoKey && SelectedJsRuntime() == JsRuntimeKind.Deno)
-                            MarkDownloading(ToolVerifier.JsRuntimeKey);
-                        break;
-                    case false when wasActive:
-                        await VerifyOneAsync(key); // download finished -> re-verify just this tool
-                        if (key == ToolVerifier.DenoKey && SelectedJsRuntime() == JsRuntimeKind.Deno)
-                            await VerifyOneAsync(ToolVerifier.JsRuntimeKey);
-                        break;
-                }
+                case true when !wasActive:
+                    MarkDownloading(key);
+                    if (key == ToolVerifier.DenoKey && SelectedJsRuntime() == JsRuntimeKind.Deno)
+                        MarkDownloading(ToolVerifier.JsRuntimeKey);
+                    break;
+                case false when wasActive:
+                    await VerifyOneAsync(key); // download finished -> re-verify just this tool
+                    if (key == ToolVerifier.DenoKey && SelectedJsRuntime() == JsRuntimeKind.Deno)
+                        await VerifyOneAsync(ToolVerifier.JsRuntimeKey);
+                    break;
             }
-
-            _activeToolKeys = active;
-        });
+        }
     }
 
     private static void Apply(ToolStatusItem tool, ToolCheck check)
@@ -406,7 +451,7 @@ public partial class DashboardViewModel : ViewModelBase
             return;
         }
 
-        if (!await Task.Run(() => GpuCheck.HasAmdGpu))
+        if (!await HasAmdGpuTask.Value)
         {
             _vp9Tool.State = ToolState.Ok;
             _vp9Tool.Detail = string.Empty;
@@ -426,11 +471,11 @@ public partial class DashboardViewModel : ViewModelBase
 
     private void RefreshCacheStats()
     {
-        TotalCacheSize = CacheManager.Instance.GetTotalCacheSize();
+        var cache = CacheManager.Instance;
+        TotalCacheSize = cache.GetTotalCacheSize();
         // Subtract 1 for index.html if it exists in the cache
-        var count = CacheManager.Instance.GetCachedVideoCount();
-        var assets = CacheManager.Instance.GetCachedAssets();
-        if (assets.ContainsKey("index.html"))
+        var count = cache.GetCachedVideoCount();
+        if (cache.GetCachedAsset("index.html") != null)
             count--;
         CachedVideoCount = count;
     }
@@ -445,20 +490,45 @@ public partial class DashboardViewModel : ViewModelBase
             Process.Start("xdg-open", cachePath);
     }
 
-    private async Task ValidateCookiesAsync()
+    private Task ValidateCookiesAsync()
     {
-        CookiesFileExists = Program.DoesCookieFileExist();
+        lock (_cookieValidationGate)
+        {
+            if (_cookieValidationTask is { IsCompleted: false })
+            {
+                _cookieValidationPending = true;
+                return _cookieValidationTask;
+            }
+
+            _cookieValidationTask = RunValidateCookiesLoopAsync();
+            return _cookieValidationTask;
+        }
+    }
+
+    private async Task RunValidateCookiesLoopAsync()
+    {
+        do
+        {
+            _cookieValidationPending = false;
+            await ValidateCookiesCoreAsync().ConfigureAwait(false);
+        } while (_cookieValidationPending);
+    }
+
+    private async Task ValidateCookiesCoreAsync()
+    {
+        var fileExists = Program.DoesCookieFileExist();
+        SetOnUi(() => CookiesFileExists = fileExists);
 
         if (!Program.IsCookiesEnabledAndValid())
         {
-            Dispatcher.UIThread.Post(() => CookieStatus = Localizer.Get("NotSet"));
+            SetOnUi(() => CookieStatus = Localizer.Get("NotSet"));
             return;
         }
 
-        Dispatcher.UIThread.Post(() => CookieStatus = Localizer.Get("Checking"));
+        SetOnUi(() => CookieStatus = Localizer.Get("Checking"));
 
-        var result = await Program.ValidateCookiesAsync();
-        Dispatcher.UIThread.Post(() =>
+        var result = await Program.ValidateCookiesAsync().ConfigureAwait(false);
+        SetOnUi(() =>
         {
             CookieStatus = result switch
             {
@@ -467,6 +537,14 @@ public partial class DashboardViewModel : ViewModelBase
                 null => Localizer.Get("Unknown")
             };
         });
+    }
+
+    private static void SetOnUi(Action action)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+            action();
+        else
+            Dispatcher.UIThread.Post(action);
     }
 
     [RelayCommand]

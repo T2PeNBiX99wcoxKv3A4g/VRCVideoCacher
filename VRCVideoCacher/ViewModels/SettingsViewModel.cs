@@ -195,10 +195,12 @@ public partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] public partial bool ShowAdvanced { get; set; }
 
     // Language selection
-    public static IReadOnlyList<LanguageOption> AvailableLanguageOptions =>
+    private static readonly Lazy<IReadOnlyList<LanguageOption>> LanguageOptions = new(() =>
     [
         .. Localizer.Languages.Select(code => new LanguageOption(code, GetLanguageDisplayName(code)))
-    ];
+    ]);
+
+    public static IReadOnlyList<LanguageOption> AvailableLanguageOptions => LanguageOptions.Value;
 
     [ConfigBindingIgnore]
     [ObservableProperty] public partial LanguageOption? SelectedLanguageOption { get; set; }
@@ -207,6 +209,7 @@ public partial class SettingsViewModel : ViewModelBase
     {
         if (value is null) return;
         Localizer.Language = value.Code;
+        if (_isLoadingConfig) return;
         ConfigManager.Instance.Config.Language = value.Code;
         ConfigManager.Instance.TrySaveConfig(false);
     }
@@ -244,20 +247,39 @@ public partial class SettingsViewModel : ViewModelBase
         PatchVRC = config.PatchVrChat;
         AutoUpdate = config.AutoUpdateVrcVideoCacher;
 
-        BlockedUrls.Clear();
-        foreach (var url in config.BlockedUrls)
-            BlockedUrls.Add(new(url));
+        SyncBlockedUrls(config.BlockedUrls);
+        SyncRedirectUrls(config.RedirectUrls);
 
-        RedirectUrls.Clear();
-        foreach (var (redirectUrl, redirectTo) in config.RedirectUrls)
-            RedirectUrls.Add(new(redirectUrl, redirectTo));
-
-        SelectedLanguageOption = AvailableLanguageOptions.FirstOrDefault(o => o.Code == config.Language)
-                                 ?? AvailableLanguageOptions.FirstOrDefault();
+        var languageOptions = AvailableLanguageOptions;
+        SelectedLanguageOption = languageOptions.FirstOrDefault(o => o.Code == config.Language)
+                                 ?? languageOptions.FirstOrDefault();
 
         HasChanges = false;
         SetStatusMessage(string.Empty, "#81C784", 0);
         _isLoadingConfig = false;
+    }
+
+    private void SyncBlockedUrls(string[] urls)
+    {
+        if (BlockedUrls.Count == urls.Length &&
+            BlockedUrls.Select((entry, index) => entry.Url == urls[index]).All(same => same))
+            return;
+
+        BlockedUrls.Clear();
+        foreach (var url in urls)
+            BlockedUrls.Add(new(url));
+    }
+
+    private void SyncRedirectUrls(Dictionary<string, string> redirects)
+    {
+        if (RedirectUrls.Count == redirects.Count &&
+            RedirectUrls.All(entry =>
+                redirects.TryGetValue(entry.Url, out var target) && entry.RedirectUrl == target))
+            return;
+
+        RedirectUrls.Clear();
+        foreach (var (redirectUrl, redirectTo) in redirects)
+            RedirectUrls.Add(new(redirectUrl, redirectTo));
     }
 
     private void SetHasChanges()

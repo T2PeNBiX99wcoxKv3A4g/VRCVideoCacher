@@ -1,5 +1,4 @@
 ﻿using System.Diagnostics.CodeAnalysis;
-using System.Text.RegularExpressions;
 using EmbedIO;
 using VRCVideoCacher.Extensions;
 using ILogger = Swan.Logging.ILogger;
@@ -9,7 +8,7 @@ using LogMessageReceivedEventArgs = Swan.Logging.LogMessageReceivedEventArgs;
 namespace VRCVideoCacher.API;
 
 [SuppressMessage("ReSharper", "ClassNeverInstantiated.Global")]
-public partial class WebServerLogger : ILogger
+public class WebServerLogger : ILogger
 {
     public LogLevel LogLevel => LogLevel.Info;
 
@@ -26,8 +25,8 @@ public partial class WebServerLogger : ILogger
         if (logEvent.Exception is IHttpException)
             return;
 
-        var rawMessage = RequestIdPrefix().Replace(logEvent.Message, "");
-        var trace = logEvent.Exception != null ? logEvent.Exception.ToString() : string.Empty;
+        var rawMessage = StripRequestIdPrefix(logEvent.Message);
+        var trace = logEvent.Exception?.ToString();
         var message = string.IsNullOrEmpty(trace) ? rawMessage : $"{rawMessage}\n{trace}";
 
         switch (logEvent.MessageType)
@@ -49,10 +48,33 @@ public partial class WebServerLogger : ILogger
         }
     }
 
-    [GeneratedRegex(@"^\[.*?\]\s*", RegexOptions.Compiled)]
-    private static partial Regex RequestIdPrefix();
+    /// <summary>Allocation-free equivalent of removing a leading <c>^\[.*?\]\s*</c> request ID prefix.</summary>
+    internal static string StripRequestIdPrefix(string message)
+    {
+        if (message.Length == 0 || message[0] != '[')
+            return message;
 
-    private static bool IsHlsStreamFetch(string message) =>
+        var close = -1;
+        for (var i = 1; i < message.Length; i++)
+        {
+            if (message[i] == '\n')
+                break;
+            if (message[i] != ']') continue;
+            close = i;
+            break;
+        }
+
+        if (close < 0)
+            return message;
+
+        var start = close + 1;
+        while (start < message.Length && char.IsWhiteSpace(message[start]))
+            start++;
+
+        return start >= message.Length ? string.Empty : message[start..];
+    }
+
+    internal static bool IsHlsStreamFetch(string message) =>
         (message.Contains("/hls/", StringComparison.Ordinal) || message.Contains("/nico/", StringComparison.Ordinal)) &&
         (message.Contains("206", StringComparison.Ordinal) ||
          message.Contains("200 OK", StringComparison.Ordinal) ||

@@ -10,6 +10,8 @@ namespace VRCVideoCacher.Views;
 public partial class LogViewerView : UserControl
 {
     private ScrollViewer? _scrollViewer;
+    private LogViewerViewModel? _viewModel;
+    private int _scrollScheduled;
 
     public LogViewerView()
     {
@@ -18,8 +20,11 @@ public partial class LogViewerView : UserControl
         // Subscribe to collection changes for auto-scroll
         DataContextChanged += (_, _) =>
         {
-            if (DataContext is LogViewerViewModel vm)
-                vm.FilteredLogEntries.CollectionChanged += OnLogEntriesChanged;
+            if (_viewModel != null)
+                _viewModel.FilteredLogEntries.CollectionChanged -= OnLogEntriesChanged;
+            _viewModel = DataContext as LogViewerViewModel;
+            if (_viewModel != null)
+                _viewModel.FilteredLogEntries.CollectionChanged += OnLogEntriesChanged;
         };
 
         Loaded += (_, _) =>
@@ -39,7 +44,17 @@ public partial class LogViewerView : UserControl
 
     private void ScrollToBottomButton(object? sender, RoutedEventArgs e) => ScrollToBottomDeferred();
 
-    private void ScrollToBottomDeferred() => Dispatcher.UIThread.Post(ScrollToBottom, DispatcherPriority.Render);
+    private void ScrollToBottomDeferred()
+    {
+        // Coalesce bursts of log lines into a single scroll pass.
+        if (Interlocked.Exchange(ref _scrollScheduled, 1) != 0)
+            return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            Interlocked.Exchange(ref _scrollScheduled, 0);
+            ScrollToBottom();
+        }, DispatcherPriority.Render);
+    }
 
     private void ScrollToBottom()
     {
