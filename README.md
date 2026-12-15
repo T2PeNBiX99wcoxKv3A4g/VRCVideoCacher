@@ -26,7 +26,7 @@ YouTube has been moving to a new streaming protocol called **SABR**, which ordin
 - 🍪 **Beats "Sign in to confirm you're not a bot"** using your YouTube cookies plus an auto-managed PO token provider — no manual setup.
 - 💾 **Local video cache** with a configurable size limit, so repeat plays load instantly and cut bandwidth.
 - 🖥️ **Desktop app** with a dashboard, cache browser, download queue, play history and log viewer. Minimizes to the system tray, or run headless with `--nogui`.
-- 🔄 **Self-updating** — keeps itself and its tools (yt-dlp, FFmpeg, Deno) up to date automatically.
+- 🔄 **Self-updating** — keeps itself and its tools (FFmpeg and Deno) up to date automatically.
 - 🎮 Works with **VRChat** and **Resonite**, on **Windows** and **Linux**.
 
 ### How does it work?

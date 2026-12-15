@@ -299,13 +299,13 @@ public class YouTubeClientTests
     }
 
     [Fact]
-    public async Task ExposesMetadataAndYtDlpJsonHelpers()
+    public async Task ExposesMetadataAndExtractorJsonHelpers()
     {
         var handler = CreateDefaultHandler();
         var client = new YouTubeClient(new HttpClient(handler));
 
         var metadata = await client.GetMetadataAsync(YouTubeTestFixtures.VideoId);
-        var json = await client.GetYtDlpJsonAsync(YouTubeTestFixtures.VideoId);
+        var json = await client.GetExtractorJsonAsync(YouTubeTestFixtures.VideoId);
 
         Assert.Equal(YouTubeTestFixtures.VideoId, metadata.Id);
         Assert.Equal("Test Video", metadata.Title);

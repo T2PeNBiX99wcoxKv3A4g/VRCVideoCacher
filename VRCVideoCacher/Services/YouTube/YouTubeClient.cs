@@ -48,7 +48,7 @@ public sealed class YouTubeClient(
             : NullYouTubeCookieProvider.Instance;
         if (primary is null)
         {
-            // Mirror yt-dlp's client choice: authenticated sessions use tv_downgraded (direct HTTPS
+            // Mirror the browser client choice: authenticated sessions use tv_downgraded (direct HTTPS
             // formats, no GVS PO token), anonymous sessions fall back to web + android_vr.
             var cookieHeader = await cookies.GetCookieHeaderAsync(new Uri("https://www.youtube.com"), ct);
             var hasCookies = !string.IsNullOrEmpty(cookieHeader);
@@ -125,8 +125,8 @@ public sealed class YouTubeClient(
             : new YouTubeExtractionException($"YouTube extraction returned no data for {videoId}");
     }
 
-    public async Task<JObject> GetYtDlpJsonAsync(string videoUrlOrId, CancellationToken ct = default) =>
-        (await GetMediaAsync(videoUrlOrId, ct)).ToYtDlpJson();
+    public async Task<JObject> GetExtractorJsonAsync(string videoUrlOrId, CancellationToken ct = default) =>
+        (await GetMediaAsync(videoUrlOrId, ct)).ToExtractorJson();
 
     public async Task<YouTubeMetadata> GetMetadataAsync(string videoUrlOrId, CancellationToken ct = default)
     {
@@ -199,7 +199,7 @@ public sealed class YouTubeClient(
         var signatureTimestamp = page?.SignatureTimestamp ?? await TryGetSignatureTimestampAsync(page?.PlayerUrl, ct);
 
         // The web client's player request needs the GVS PO token up front — without it YouTube answers
-        // the player call with UNPLAYABLE "The page needs to be reloaded." (see yt-dlp _extract_player_response).
+        // the player call with UNPLAYABLE "The page needs to be reloaded."
         YouTubePotResult? potResult = null;
         if (effectiveProfile.UsePot && _pot is not null && !string.IsNullOrEmpty(visitorData))
         {
@@ -269,8 +269,8 @@ public sealed class YouTubeClient(
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, watchUri);
-            // The watch page is always fetched as the browser web client (like yt-dlp); the profile
-            // only decides which innertube client the player call uses.
+            // The watch page is always fetched as the browser web client; the profile only decides
+            // which innertube client the player call uses.
             request.Headers.TryAddWithoutValidation("User-Agent", DefaultBrowserUserAgent);
             request.Headers.TryAddWithoutValidation("Accept-Language", "en-US,en;q=0.9");
             if (!string.IsNullOrEmpty(cookieHeader))
@@ -485,9 +485,9 @@ public sealed class YouTubeClient(
     }
 
     /// <summary>
-    /// Innertube requests made with account cookies need yt-dlp's <c>SAPISIDHASH</c> family of
-    /// Authorization headers plus the account session headers, otherwise authenticated clients
-    /// answer UNPLAYABLE "The page needs to be reloaded.".
+    /// Innertube requests made with account cookies need the <c>SAPISIDHASH</c> family of Authorization
+    /// headers plus the account session headers, otherwise authenticated clients answer UNPLAYABLE
+    /// "The page needs to be reloaded.".
     /// </summary>
     private static void ApplyApiAuthHeaders(HttpRequestMessage request, string? cookieHeader, YouTubeWatchPage? page)
     {

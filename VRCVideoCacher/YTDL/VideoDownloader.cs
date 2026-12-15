@@ -65,8 +65,7 @@ public partial class VideoDownloader
 
             OnDownloadStarted?.Invoke(queueItem);
 
-            // Real progress is reported into this activity: yt-dlp's own "[download] x%" output for
-            // subprocess downloads, and a ProgressStream for the plain-HTTP ones.
+            // Real progress is reported into this activity by the download pipelines.
             using var activity = StatusService.Begin(StatusCategory.Downloading,
                 string.Format(Localizer.Get("StatusDownloading"), queueItem.VideoId));
             _currentActivity = activity;
@@ -353,7 +352,7 @@ public partial class VideoDownloader
             return false;
         }
 
-        var downloader = new DirectMediaDownloader(HttpUtil.DownloadClient, YtdlManager.Instance.FfmpegPath);
+        var downloader = new DirectMediaDownloader(HttpUtil.DownloadClient, ToolManager.Instance.FfmpegPath);
         var result = await downloader.DownloadAsync(sources, outputPath,
             DownloadOptions.FromConfig(format, useYouTubeLimits: true), new InlineProgress(activity));
         if (result.Success)
@@ -367,7 +366,7 @@ public partial class VideoDownloader
         int maxHeight, StatusActivity activity, string videoId)
     {
         var height = isMkv ? maxHeight : Math.Clamp(maxHeight, 360, 1080);
-        var source = await SabrExtractor.ExtractAsync(url, height, string.Empty, null, Log);
+        var source = await SabrExtractor.ExtractAsync(url, height, Log);
         if (source.IsLive)
         {
             Log.Warning("Refusing to cache live YouTube video {VideoId}", videoId);
@@ -384,7 +383,7 @@ public partial class VideoDownloader
         await using (var audioStream = File.Create(audioPath))
         {
             var sabr = new SabrClient(http, source, Log,
-                ct => SabrExtractor.ExtractAsync(url, height, string.Empty, null, Log, ct));
+                ct => SabrExtractor.ExtractAsync(url, height, Log, ct));
             await sabr.DownloadAsync(audioStream, videoStream, 0, segment =>
             {
                 if (sabr.DurationMs > 0)
@@ -392,7 +391,7 @@ public partial class VideoDownloader
             });
         }
 
-        var muxer = new SabrSegmentMuxer(YtdlManager.Instance.FfmpegPath, Log);
+        var muxer = new SabrSegmentMuxer(ToolManager.Instance.FfmpegPath, Log);
         await muxer.MuxCompleteAsync(videoPath, audioPath, outputPath, container: isMkv ? "mkv" : "mp4");
         return true;
     }
@@ -550,7 +549,7 @@ public partial class VideoDownloader
             return false;
         }
 
-        var downloader = new DirectMediaDownloader(HttpUtil.DownloadClient, YtdlManager.Instance.FfmpegPath);
+        var downloader = new DirectMediaDownloader(HttpUtil.DownloadClient, ToolManager.Instance.FfmpegPath);
         var options = DownloadOptions.FromConfig(videoInfo.DownloadFormat) with
         {
             Remux = true

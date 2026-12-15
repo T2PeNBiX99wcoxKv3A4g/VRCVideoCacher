@@ -26,7 +26,7 @@ public sealed class CookieStoreCookieProvider(CookieStore store) : IYouTubeCooki
     }
 }
 
-/// <summary>Reads the Netscape cookie jar written by the app's yt-dlp cookie setup.</summary>
+/// <summary>Reads a plaintext Netscape cookie jar from disk.</summary>
 public sealed class NetscapeCookieJarCookieProvider(string? cookiesPath) : IYouTubeCookieProvider
 {
     public async Task<string?> GetCookieHeaderAsync(Uri uri, CancellationToken ct = default)

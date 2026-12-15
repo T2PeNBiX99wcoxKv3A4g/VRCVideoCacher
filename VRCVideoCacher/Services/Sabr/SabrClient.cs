@@ -3,7 +3,7 @@ using Serilog;
 
 namespace VRCVideoCacher.Services.Sabr;
 
-/// <summary>Everything needed to speak SABR for one video, as extracted by yt-dlp.</summary>
+/// <summary>Everything needed to speak SABR for one video, as produced by extraction.</summary>
 internal sealed class SabrSource
 {
     public required string VideoId;
@@ -39,7 +39,7 @@ internal sealed class SabrSource
     public string? PoToken;
 
     /// <summary>
-    /// A live broadcast (yt-dlp <c>live_status == "is_live"</c>). Changes the fetch fundamentally: there
+    /// A live broadcast (<c>live_status == "is_live"</c>). Changes the fetch fundamentally: there
     /// is no end, no <c>sidx</c>, no <c>total_segments</c>, and sequence numbers start in the millions.
     /// <c>post_live</c> is NOT live — it is a finished broadcast being turned into a VOD.
     /// </summary>
@@ -48,7 +48,7 @@ internal sealed class SabrSource
     /// <summary>
     /// The broadcast's target segment duration (<c>_sabr_config.target_duration_sec</c>). Live media
     /// headers frequently omit the duration, so this is what we fall back to. Observed as 2 on a real
-    /// stream, so do NOT assume yt-dlp's 5s default.
+    /// stream, so do NOT assume the 5s default.
     /// </summary>
     public int TargetDurationSec;
 }
@@ -60,9 +60,9 @@ internal sealed record SabrSegment(bool IsVideo, long SequenceNumber, long Start
 /// <see cref="VideoPlaybackAbrRequest"/> describing where the player is and what it already has, and
 /// the server replies with a UMP stream carrying a forward-contiguous run of fMP4 fragments.
 ///
-/// We own this rather than shelling out to yt-dlp because it is the only way to get <b>seek</b>:
+/// We own this protocol loop because it is the only way to get <b>seek</b>:
 /// <see cref="ClientAbrState.PlayerTimeMs"/> starts playback at an arbitrary time, and a warm client
-/// services that in one round-trip instead of the seconds a yt-dlp respawn costs.
+/// services that in one round-trip.
 ///
 /// Handles VOD and live broadcasts. Captions and format-switching are deliberately not implemented.
 ///
@@ -96,7 +96,7 @@ internal sealed class SabrClient(
     /// <summary>
     /// How you ask for the live edge. There is no "give me the head" field — the client sends an absurd
     /// player time and the server clamps it to the head (and/or we roll it back ourselves once
-    /// <see cref="LiveMetadata"/> tells us where the head is). Value matches yt-dlp's JS_MAX_SAFE_INTEGER.
+    /// <see cref="LiveMetadata"/> tells us where the head is). Value is JavaScript's MAX_SAFE_INTEGER.
     /// </summary>
     public const long LiveEdgeStartMs = (1L << 53) - 1;
 
@@ -514,15 +514,15 @@ internal sealed class SabrClient(
         _poToken = refreshed.PoToken;
         // The cookie belongs to the old session; the new player response will issue another.
         _playbackCookie = null;
-        // Ad/session context ids are scoped to the old session — drop them (matches yt-dlp on reload).
+        // Ad/session context ids are scoped to the old session — drop them on reload.
         _sabrContextUpdates.Clear();
         _sabrContextsToSend.Clear();
         _pendingBackoffMs = 0;
     }
 
     /// <summary>
-    /// Registers a server-pushed context (typically a VOD ad). Mirrors yt-dlp: invalid updates and
-    /// KEEP_EXISTING duplicates are ignored; send_by_default marks it for immediate echoing.
+    /// Registers a server-pushed context (typically a VOD ad): invalid updates and KEEP_EXISTING
+    /// duplicates are ignored; send_by_default marks it for immediate echoing.
     /// </summary>
     private void ProcessSabrContextUpdate(SabrContextUpdate update)
     {

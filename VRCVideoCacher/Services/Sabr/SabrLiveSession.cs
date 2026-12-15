@@ -18,7 +18,7 @@ namespace VRCVideoCacher.Services.Sabr;
 /// Two behaviours are worth knowing before changing anything here:
 ///
 /// <b>The init segment is not sent separately.</b> A livestream never sets <c>is_init_segment</c>
-/// (measured: 0 occurrences across both our client and yt-dlp's). Instead <c>ftyp+moov</c> — plus an
+/// (measured: 0 occurrences in YouTube's live SABR responses). Instead <c>ftyp+moov</c> — plus an
 /// <c>emsg</c> — is prepended to the FIRST media fragment of each track. We split it back off at the
 /// first <c>moof</c> and keep it as the init the muxer needs.
 ///

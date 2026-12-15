@@ -113,7 +113,7 @@ public static partial class NicoRestreamService
         {
             try
             {
-                var muxer = new NicoSegmentMuxer(YtdlManager.Instance.FfmpegPath, Log);
+                var muxer = new NicoSegmentMuxer(ToolManager.Instance.FfmpegPath, Log);
                 if (NicoVideoApiService.Instance.IsValidLiveId(id))
                 {
                     var liveRes = await NicoVideoApiService.Instance.FetchLiveResult(id);
@@ -191,7 +191,7 @@ public static partial class NicoRestreamService
                     return null;
                 }
 
-                var downloader = new DirectMediaDownloader(HttpUtil.DownloadClient, YtdlManager.Instance.FfmpegPath);
+                var downloader = new DirectMediaDownloader(HttpUtil.DownloadClient, ToolManager.Instance.FfmpegPath);
                 var options = DownloadOptions.FromConfig(DownloadFormat.MP4) with
                 {
                     Remux = true

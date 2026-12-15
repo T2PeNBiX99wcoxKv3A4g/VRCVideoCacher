@@ -49,7 +49,6 @@ public partial class DashboardViewModel : ViewModelBase
     public bool HasMotd => !string.IsNullOrWhiteSpace(Motd) && !IsMotdDismissed;
 
     // Required-tools verification (present AND functioning).
-    private readonly ToolStatusItem _ytdlpTool = new("yt-dlp");
     private readonly ToolStatusItem _ffmpegTool = new("FFmpeg");
     private readonly ToolStatusItem _denoTool = new("Deno");
     private readonly ToolStatusItem _potTool = new("PO Token Provider");
@@ -59,7 +58,7 @@ public partial class DashboardViewModel : ViewModelBase
     public ObservableCollection<ToolStatusItem> Tools { get; }
 
     private static readonly string[] ToolKeys =
-        [ToolVerifier.YtDlpKey, ToolVerifier.FfmpegKey, ToolVerifier.DenoKey, ToolVerifier.PotProviderKey];
+        [ToolVerifier.FfmpegKey, ToolVerifier.DenoKey, ToolVerifier.PotProviderKey];
 
     // Which of the above are currently downloading/provisioning (from StatusService). Only touched on the UI thread.
     private HashSet<string> _activeToolKeys = [];
@@ -70,7 +69,7 @@ public partial class DashboardViewModel : ViewModelBase
         MaxCacheSize = ConfigManager.Instance.Config.CacheMaxSizeInGb;
         HostState = ElevatorManager.Instance.HasHostsLine;
 
-        Tools = [_ytdlpTool, _ffmpegTool, _denoTool, _potTool, _opusTool, _vp9Tool];
+        Tools = [_ffmpegTool, _denoTool, _potTool, _opusTool, _vp9Tool];
 
         // Initial data load
         RefreshData();
@@ -118,7 +117,7 @@ public partial class DashboardViewModel : ViewModelBase
 
     private void OnApiConfigChanged()
     {
-        // Fires on the hourly YtdlUpdaterTask thread. Setting Motd now builds HyperlinkButton controls
+        // Fires on the hourly ToolUpdaterTask thread. Setting Motd now builds HyperlinkButton controls
         // (MarkdownText renders it as inlines), so this must happen on the UI thread.
         Dispatcher.UIThread.InvokeAsync(() =>
         {
@@ -196,7 +195,6 @@ public partial class DashboardViewModel : ViewModelBase
 
         // A tool that is mid-download shows as "downloading" and is NOT run now (its exe is being rewritten
         // and may be locked); the completion handler verifies it once the download ends.
-        await VerifyOrMark(ToolVerifier.YtDlpKey, active);
         await VerifyOrMark(ToolVerifier.FfmpegKey, active);
         await VerifyOrMark(ToolVerifier.DenoKey, active);
         await VerifyOrMark(ToolVerifier.PotProviderKey, active);
@@ -221,9 +219,6 @@ public partial class DashboardViewModel : ViewModelBase
     {
         switch (key)
         {
-            case ToolVerifier.YtDlpKey:
-                Apply(_ytdlpTool, await ToolVerifier.VerifyYtDlpAsync());
-                break;
             case ToolVerifier.FfmpegKey:
                 Apply(_ffmpegTool, await ToolVerifier.VerifyFfmpegAsync());
                 break;
@@ -231,7 +226,7 @@ public partial class DashboardViewModel : ViewModelBase
                 Apply(_denoTool, await ToolVerifier.VerifyDenoAsync());
                 break;
             case ToolVerifier.PotProviderKey:
-                // Required even with SABR streaming off — the legacy yt-dlp path sends the same GVS token.
+                // Required whenever YouTube PO token checks run, including SABR web playback.
                 Apply(_potTool, await ToolVerifier.VerifyPotProviderAsync());
                 break;
         }
@@ -251,7 +246,6 @@ public partial class DashboardViewModel : ViewModelBase
 
     private ToolStatusItem? ToolForKey(string key) => key switch
     {
-        ToolVerifier.YtDlpKey => _ytdlpTool,
         ToolVerifier.FfmpegKey => _ffmpegTool,
         ToolVerifier.DenoKey => _denoTool,
         ToolVerifier.PotProviderKey => _potTool,

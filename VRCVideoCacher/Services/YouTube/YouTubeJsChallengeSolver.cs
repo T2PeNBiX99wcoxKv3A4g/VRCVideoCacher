@@ -5,7 +5,7 @@ using VRCVideoCacher.Services.JsRuntime;
 namespace VRCVideoCacher.Services.YouTube;
 
 /// <summary>
-/// Composes the yt-dlp EJS core solver with local meriyah/astring modules into a temporary
+/// Composes the EJS core solver with local meriyah/astring modules into a temporary
 /// directory and runs it through the selected <see cref="IJsRuntime"/> (Deno, Node or Bun).
 /// </summary>
 public sealed class YouTubeJsChallengeSolver(IJsRuntime runtime) : IYouTubeJsSolver

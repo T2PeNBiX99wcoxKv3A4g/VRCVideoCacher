@@ -27,7 +27,7 @@ YouTube migre vers un nouveau protocole de diffusion en continu appelé **SABR**
 - 🍪 **Résout le blocage « Connectez-vous pour confirmer que vous n’êtes pas un robot »** grâce à vos cookies YouTube et à un fournisseur de jetons PO géré automatiquement, sans configuration manuelle.
 - 💾 **Cache vidéo local** avec une limite de taille configurable, pour charger instantanément les vidéos déjà lues et réduire la consommation de bande passante.
 - 🖥️ **Application de bureau** avec un tableau de bord, un explorateur du cache, une file d’attente des téléchargements, un historique de lecture et une visionneuse de journaux. Elle peut se réduire dans la zone de notification ou fonctionner sans interface graphique avec `--nogui`.
-- 🔄 **Mise à jour automatique** de l’application et de ses outils (yt-dlp, FFmpeg, Deno).
+- 🔄 **Mise à jour automatique** de l’application et de ses outils (FFmpeg et Deno).
 - 🎮 Compatible avec **VRChat** et **Resonite**, sous **Windows** et **Linux**.
 
 ### Comment ça fonctionne ?

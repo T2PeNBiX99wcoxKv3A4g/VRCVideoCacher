@@ -171,10 +171,11 @@ public sealed class CookieStoreTests : IDisposable
     public async Task EncryptedStoreRoundTripsAndIsNotPlaintextOnWindows()
     {
         string expected;
-        await using (var writer = CreateStore())
+        await using (var writer = CreateStore(legacyPath: _legacyPath))
         {
             await writer.ReplaceFromNetscapeAsync(SampleNetscape);
             Assert.True(await writer.FlushAsync());
+            Assert.False(File.Exists(_legacyPath));
             expected = writer.ExportNetscape();
         }
 
@@ -247,10 +248,18 @@ public sealed class CookieStoreTests : IDisposable
         {
             Assert.True(await fromLegacy.LoadAsync());
             Assert.Equal(3, fromLegacy.Cookies.Length);
+            Assert.True(File.Exists(_storePath));
+            Assert.False(File.Exists(_legacyPath));
         }
 
-        File.Delete(_legacyPath);
-        await using var empty = CreateStore(legacyPath: _legacyPath);
+        await using (var reloaded = CreateStore(legacyPath: _legacyPath))
+        {
+            Assert.True(await reloaded.LoadAsync());
+            Assert.Equal(3, reloaded.Cookies.Length);
+            Assert.False(File.Exists(_legacyPath));
+        }
+
+        await using var empty = CreateStore(Path.Join(_root, "missing.dat"), legacyPath: _legacyPath);
         Assert.False(await empty.LoadAsync());
         Assert.Empty(empty.Cookies);
     }
@@ -269,20 +278,25 @@ public sealed class CookieStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task LegacyPlaintextFileIsWrittenAndCanBeLoaded()
+    public async Task LegacyPlaintextFileIsMigratedAndNeverRewritten()
     {
+        await File.WriteAllTextAsync(_legacyPath, SampleNetscape);
+
         await using var store = CreateStore(legacyPath: _legacyPath);
-        await store.ReplaceFromNetscapeAsync(SampleNetscape);
+        Assert.True(await store.LoadAsync());
+        Assert.Equal(3, store.Cookies.Length);
+        Assert.True(File.Exists(_storePath));
+        Assert.False(File.Exists(_legacyPath));
+
+        await using (var encryptedReader = CreateStore(legacyPath: _legacyPath))
+        {
+            Assert.True(await encryptedReader.LoadAsync());
+            Assert.Equal(store.Cookies.ToArray(), encryptedReader.Cookies.ToArray());
+        }
+
+        await store.ReplaceFromNetscapeAsync("youtube.com\tFALSE\t/\tTRUE\t0\tNEW\t2");
         Assert.True(await store.FlushAsync());
-
-        Assert.True(File.Exists(_legacyPath));
-        var legacy = await File.ReadAllTextAsync(_legacyPath);
-        Assert.Equal(store.ExportNetscape(), legacy);
-        Assert.Contains("#HttpOnly_.youtube.com", legacy);
-
-        await using var legacyReader = CreateStore(Path.Join(_root, "missing.dat"), legacyPath: _legacyPath);
-        Assert.True(await legacyReader.LoadAsync());
-        Assert.Equal(store.Cookies.ToArray(), legacyReader.Cookies.ToArray());
+        Assert.False(File.Exists(_legacyPath));
     }
 
     [Fact]

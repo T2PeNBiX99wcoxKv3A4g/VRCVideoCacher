@@ -26,7 +26,7 @@ A YouTube egy új, **SABR** nevű streamelési protokollra tér át, amelyet a h
 - 🍪 **Megkerüli a „Jelentkezz be, hogy igazold, nem vagy robot” ellenőrzést** a YouTube-sütijeid és egy automatikusan kezelt PO-token-szolgáltató segítségével – kézi beállítás nélkül.
 - 💾 **Helyi videó-gyorsítótár** állítható méretkorláttal, így az ismételt lejátszások azonnal betöltődnek, és sávszélességet takarítanak meg.
 - 🖥️ **Asztali alkalmazás** irányítópulttal, gyorsítótár-böngészővel, letöltési sorral, lejátszási előzményekkel és naplónézővel. A tálcára kicsinyíthető, vagy fejléc nélkül futtatható a `--nogui` kapcsolóval.
-- 🔄 **Önfrissítő** – automatikusan naprakészen tartja önmagát és eszközeit (yt-dlp, FFmpeg, Deno).
+- 🔄 **Önfrissítő** – automatikusan naprakészen tartja önmagát és eszközeit (FFmpeg és Deno).
 - 🎮 Működik **VRChat** és **Resonite** alatt, **Windows** és **Linux** rendszeren.
 
 ### Hogyan működik?

@@ -134,14 +134,13 @@ public partial class ConfigManager
 [SuppressMessage("ReSharper", "ConvertToConstant.Global")]
 public class ConfigModel
 {
-    // yt-dlp
+    // Legacy Ytdlp* key names are kept for config compatibility with existing user files.
     public string YtdlpWebServerUrl = "http://localhost:9696";
     public bool YtdlpUseCookies = true;
     public bool YtdlpAutoUpdate = true;
 
     // Preferred JavaScript runtime for YouTube challenge solving: "bun" (default), "deno", or "node".
     public string JsRuntime = "bun";
-    public string YtdlpAdditionalArgs = string.Empty;
     public string YtdlpDubLanguage = string.Empty;
     public int YouTubeMaxResolution = 1080;
 
@@ -190,7 +189,7 @@ public class ConfigModel
     public bool SabrPreferStreaming = true;
 
     // Serve YouTube LIVE broadcasts over SABR as a sliding-window HLS stream instead of handing the
-    // game yt-dlp's HLS manifest. Falls back to that manifest on any failure, so turning this off (or
+    // game a raw HLS manifest. Falls back to that manifest on any failure, so turning this off (or
     // hitting a bug) costs nothing but the old behaviour.
     public bool SabrLiveEnabled = true;
 
@@ -209,27 +208,22 @@ public class ConfigModel
     // when the server had to fall back to 0.0.0.0 on IPv6-less machines).
     public string SabrPotBaseUrl = "http://localhost:4416";
 
-    // Filter out YouTube's DRC (volume-normalised) audio tracks when picking SABR audio. yt-dlp tags
-    // these with a "-drc" format-id suffix. Off by default (they play fine); a preference, not a fix.
+    // Filter out YouTube's DRC (volume-normalised) audio tracks when picking SABR audio. The extractor
+    // tags these with a "-drc" format-id suffix. Off by default (they play fine); a preference, not a fix.
     public bool SabrFilterDrcAudio = false;
 
-    // Filter out YouTube's AI "super resolution" (upscaled) video tracks when picking SABR video. yt-dlp
-    // tags these with a "-sr" format-id suffix and an "AI-upscaled" note. Off by default.
+    // Filter out YouTube's AI "super resolution" (upscaled) video tracks when picking SABR video. The
+    // extractor tags these with a "-sr" format-id suffix and an "AI-upscaled" note. Off by default.
     public bool SabrFilterSuperResolution = false;
 
-    // Filter out YouTube's AI "voice boosted" audio tracks when picking SABR audio. yt-dlp tags these
-    // with a "-vb" format-id suffix and an "AI-voice boosted" note. Off by default.
+    // Filter out YouTube's AI "voice boosted" audio tracks when picking SABR audio. The extractor tags
+    // these with a "-vb" format-id suffix and an "AI-voice boosted" note. Off by default.
     public bool SabrFilterVoiceBoostedAudio = false;
 
     // Testing/eval: force the SABR path to mux AAC audio instead of Opus, regardless of the Opus-in-MP4
     // decode check. Lets the AAC fallback path be exercised on a machine that CAN play Opus. Off by
     // default (the check picks the codec automatically).
     public bool SabrForceAacAudio = false;
-
-    // Extra yt-dlp arguments appended to the SABR extraction run only (the -J link-extraction). Separate
-    // from YtdlpAdditionalArgs, which applies to the non-SABR/fallback path — the SABR extraction is a
-    // different command (web client, plugin dirs, PO token) so its overrides belong here.
-    public string SabrAdditionalArgs = string.Empty;
 
     // Caching
     public string CachedAssetPath = "";

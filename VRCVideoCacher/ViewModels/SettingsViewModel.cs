@@ -56,8 +56,6 @@ public partial class SettingsViewModel : ViewModelBase
     [ObservableProperty]
     public partial int JsRuntimeMode { get; set; }
 
-    [ObservableProperty] public partial string YtdlAdditionalArgs { get; set; } = string.Empty;
-
     [ObservableProperty] public partial string YtdlDubLanguage { get; set; } = string.Empty;
 
     [ObservableProperty] public partial string GitHubToken { get; set; } = string.Empty;
@@ -86,8 +84,6 @@ public partial class SettingsViewModel : ViewModelBase
     [ObservableProperty] public partial bool SabrFilterSuperResolution { get; set; }
 
     [ObservableProperty] public partial bool SabrFilterVoiceBoostedAudio { get; set; }
-
-    [ObservableProperty] public partial string SabrAdditionalArgs { get; set; } = string.Empty;
 
     // Cache Settings
     [ObservableProperty] public partial string CachedAssetPath { get; set; } = string.Empty;

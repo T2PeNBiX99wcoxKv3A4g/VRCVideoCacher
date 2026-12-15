@@ -52,7 +52,7 @@ internal sealed class SabrSegmentMuxer(string ffmpegPath, ILogger log)
 
         await Try.Run(async () =>
         {
-            // Init + fragments is a complete stream on its own — that is exactly how yt-dlp's own writer
+            // Init + fragments is a complete stream on its own — that is exactly how a standard writer
             // produces a playable file.
             await WriteConcatenatedAsync(videoInput, videoInit, [videoFragment], ct);
             await WriteConcatenatedAsync(audioInput, audioInit, audioFragments, ct);

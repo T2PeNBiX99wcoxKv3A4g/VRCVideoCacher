@@ -26,13 +26,6 @@ internal static class BgUtilPotProvider
     private static readonly string MainJsPath = Path.Join(ServerPath, "build", "main.js");
     private const string IntegrityTokenPrefix = "Generated IntegrityToken: ";
 
-    /// <summary>
-    /// yt-dlp searches each child of <c>--plugin-dirs</c> for a <c>yt_dlp_plugins</c> namespace.
-    /// </summary>
-    [PublicAPI]
-    public static string PluginSearchDir =>
-        IsAutoManaged ? Path.Join(ServerPath, "yt-dlp-plugins") : Program.UtilsPath;
-
     // Port conflicts change only the runtime URL, not the configured preference.
 
     private const string DefaultBaseUrl = "http://localhost:4416";
@@ -40,9 +33,8 @@ internal static class BgUtilPotProvider
     [PublicAPI] public static string BaseUrl { get; private set; } = ResolveBaseUrl();
 
     /// <summary>
-    /// Validates the configured provider URL once. It is spliced into a quoted yt-dlp argument
-    /// (<c>--extractor-args "...base_url={BaseUrl}"</c>) and used as an HTTP target, so it has to be an
-    /// absolute http(s) URI; anything else falls back to the local provider instead of poisoning the command.
+    /// Validates the configured provider URL once. It is used as an HTTP target, so it has to be an
+    /// absolute http(s) URI; anything else falls back to the local provider.
     /// </summary>
     private static string ResolveBaseUrl()
     {
@@ -59,15 +51,6 @@ internal static class BgUtilPotProvider
     /// Non-blocking readiness snapshot; use <see cref="WaitReadyAsync"/> to wait for startup.
     /// </summary>
     public static bool IsReady => _isReady;
-
-    /// <summary>
-    /// Shared yt-dlp provider arguments, already quoted for the command line.
-    /// </summary>
-    public static string[] ExtractorArgs =>
-    [
-        $"--plugin-dirs \"{PluginSearchDir}\"",
-        $"--extractor-args \"youtubepot-bgutilhttp:base_url={BaseUrl}\""
-    ];
 
     public static int Port => Uri.TryCreate(BaseUrl, UriKind.Absolute, out var uri) ? uri.Port : 4416;
 
@@ -107,7 +90,7 @@ internal static class BgUtilPotProvider
         }
 
         // 2. Kill leftover Deno processes originating from our bundled/utils path
-        var denoPath = YtdlManager.Instance.DenoPath;
+        var denoPath = ToolManager.Instance.DenoPath;
         var processNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "deno"
@@ -300,9 +283,9 @@ internal static class BgUtilPotProvider
 
     private static async Task EnsureInstalledAsync()
     {
-        if (!File.Exists(YtdlManager.Instance.DenoPath))
+        if (!File.Exists(ToolManager.Instance.DenoPath))
             throw new SabrException(
-                $"Deno runtime not found at {YtdlManager.Instance.DenoPath}; cannot run the PO token provider");
+                $"Deno runtime not found at {ToolManager.Instance.DenoPath}; cannot run the PO token provider");
 
         if (RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
             !OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
@@ -322,7 +305,6 @@ internal static class BgUtilPotProvider
         }
 
         SafeDelete(ServerPath);
-        SafeDelete(Path.Join(Program.UtilsPath, "yt-dlp-plugins")); // legacy plugin location
         Log.Information("Installing bgutil PO token provider {Tag}...", Program.BgUtilsVersion);
 
         await using var resource = typeof(BgUtilPotProvider).Assembly.GetManifestResourceStream(resourceName)
@@ -372,7 +354,7 @@ internal static class BgUtilPotProvider
         {
             StartInfo =
             {
-                FileName = YtdlManager.Instance.DenoPath,
+                FileName = ToolManager.Instance.DenoPath,
                 Arguments =
                     $"run --no-config --no-lock --node-modules-dir=manual --cached-only --allow-env --allow-net --allow-ffi=. --allow-read=. build/main.js -p {Port}",
                 WorkingDirectory = ServerPath,
@@ -485,9 +467,7 @@ internal static class BgUtilPotProvider
         StopServerAsync().GetAwaiter().GetResult();
     }
 
-    /// <summary>
-    /// Checks health regardless of the SABR toggle, since legacy yt-dlp also uses the provider.
-    /// </summary>
+    /// <summary>Checks health regardless of the SABR toggle, since an external provider may be used.</summary>
     public static Task<bool> IsRespondingAsync() => PingAsync();
 
     private static async Task<bool> PingAsync()

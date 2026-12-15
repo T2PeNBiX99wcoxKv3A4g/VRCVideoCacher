@@ -26,8 +26,7 @@ internal readonly record struct UmpPart(int PartId, byte[] Payload);
 /// <summary>
 /// Reads a UMP (Ultra Media Protocol) stream: a flat sequence of (varint part_type, varint size,
 /// payload) with no framing beyond that. The varint is NOT protobuf's — the byte count is encoded in
-/// the high bits of the first byte, and the payload is little-endian. Ported from yt-dlp's
-/// <c>_streaming/ump.py</c>.
+/// the high bits of the first byte, and the payload is little-endian.
 /// </summary>
 internal static class UmpReader
 {

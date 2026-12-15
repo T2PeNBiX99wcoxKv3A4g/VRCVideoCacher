@@ -49,7 +49,7 @@ internal sealed class Program
     private static CookieStore? _cookies;
 
     public static CookieStore Cookies =>
-        _cookies ??= new(Path.Join(DataPath, "cookies.dat"), YtdlManager.Instance.CookiesPath);
+        _cookies ??= new(Path.Join(DataPath, "cookies.dat"), Path.Join(DataPath, "youtube_cookies.txt"));
 
     [STAThread]
     public static void Main(string[] args)
@@ -144,6 +144,7 @@ internal sealed class Program
 
         // Clean up before the dashboard can launch any tool verification processes.
         Directory.CreateDirectory(UtilsPath);
+        ToolManager.Instance.RemoveManagedYtdlp();
         BgUtilPotProvider.KillOrphanedInstances();
 
         if (!LaunchArgs.HasGui)
@@ -207,12 +208,9 @@ internal sealed class Program
         await Cookies.LoadAsync();
         if (ConfigManager.Instance.Config.YtdlpAutoUpdate && !LaunchArgs.UseGlobalPath)
         {
-            await Task.WhenAll(
-                YtdlManager.Instance.TryDownloadYtdlp(),
-                YtdlManager.Instance.TryDownloadDeno()
-            );
-            YtdlManager.Instance.StartYtdlUpdaterThread();
-            _ = YtdlManager.Instance.TryDownloadFfmpeg();
+            await ToolManager.Instance.TryDownloadDeno();
+            ToolManager.Instance.StartToolUpdaterThread();
+            _ = ToolManager.Instance.TryDownloadFfmpeg();
         }
 
         // Readiness checks may have arrived already; only now may they start the provider.
@@ -232,7 +230,7 @@ internal sealed class Program
 
         if (ConfigManager.Instance.Config.YtdlpUseCookies && !IsCookiesEnabledAndValid())
             Logger.Warning(
-                "No cookies found, please use the browser extension to send cookies or disable \"ytdlUseCookies\" in config.");
+                "No cookies found, please use the browser extension to send cookies or disable \"YtdlpUseCookies\" in config.");
 
         _ = CacheManager.Instance;
 

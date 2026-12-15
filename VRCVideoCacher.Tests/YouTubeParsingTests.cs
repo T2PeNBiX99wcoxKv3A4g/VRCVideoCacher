@@ -160,9 +160,9 @@ public class YouTubeParsingTests
     }
 
     [Fact]
-    public void ToYtDlpJsonMatchesSabrExtractorFieldAccesses()
+    public void ExtractorJsonMatchesSabrExtractorFieldAccesses()
     {
-        var json = ParseFixture().ToYtDlpJson();
+        var json = ParseFixture().ToExtractorJson();
 
         Assert.Equal(YouTubeTestFixtures.VideoId, json["id"]?.Value<string>());
         Assert.Equal("Test Video", json["title"]?.Value<string>());
@@ -225,9 +225,9 @@ public class YouTubeParsingTests
     }
 
     [Fact]
-    public void JsonAdapterIsCompatibleWithYtdlpVideoInfoNames()
+    public void JsonAdapterUsesLegacyFieldNames()
     {
-        var json = ParseFixture().ToYtDlpJson();
+        var json = ParseFixture().ToExtractorJson();
         var info = System.Text.Json.JsonSerializer.Deserialize<Dictionaries.NamedJson>(json.ToString());
 
         Assert.NotNull(info);

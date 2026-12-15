@@ -3,13 +3,12 @@ using System.Text.RegularExpressions;
 namespace VRCVideoCacher.Utils;
 
 /// <summary>
-/// Builds command-line arguments from untrusted input (URLs, ids) for child processes such as yt-dlp.
+/// Validates untrusted input (URLs, ids) and builds command-line arguments for child processes.
 ///
-/// We build <see cref="System.Diagnostics.ProcessStartInfo.Arguments"/> as a single string, so any
-/// value that can contain a <c>"</c> can close its quotes and inject arguments of its own — e.g.
-/// <c>--exec "cmd /c ..."</c>, which is arbitrary code execution. A URL reaching yt-dlp is NOT
-/// trustworthy: the third-party redirect resolver copies a remote server's <c>Location</c> header
-/// into it verbatim. Every URL or id that goes onto a yt-dlp command line must go through here.
+/// Any value that can contain a <c>"</c> can break out of a quoted argument and inject options of its
+/// own. External URLs are NOT trustworthy: the third-party redirect resolver copies a remote server's
+/// <c>Location</c> header into them verbatim. Every URL or id handed to a child process must be
+/// validated here first.
 /// </summary>
 public static partial class ProcessArgs
 {
@@ -28,7 +27,7 @@ public static partial class ProcessArgs
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri))
             return false;
 
-        // yt-dlp refuses file:// by default, but never hand it one regardless.
+        // Never hand a file:// URL to a child process.
         if (uri.IsFile || uri.IsUnc || uri.Scheme.Equals("file", StringComparison.OrdinalIgnoreCase))
             return false;
 
@@ -45,7 +44,7 @@ public static partial class ProcessArgs
     }
 
     /// <summary>
-    /// The positional URL argument for yt-dlp: <c>-- "&lt;canonical url&gt;"</c>. The <c>--</c> ends
+    /// The positional URL argument: <c>-- "&lt;canonical url&gt;"</c>. The <c>--</c> ends
     /// option parsing, so even a value starting with <c>-</c> can never be read as an option.
     /// Throws <see cref="ArgumentException"/> if the URL is unsafe; prefer
     /// <see cref="TryUrlArg"/> where a failure should be handled gracefully.

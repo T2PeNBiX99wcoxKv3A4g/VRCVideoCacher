@@ -7,11 +7,11 @@ namespace VRCVideoCacher.Services;
 /// Remembers YouTube videos that came back "unavailable" (deleted, private, removed, terminated) so we
 /// stop asking YouTube about them.
 ///
-/// Some in-world video players re-request a dead video on a tight loop. Every request is a fresh yt-dlp
-/// run against YouTube, and that volume of failing requests is exactly what trips YouTube's
+/// Some in-world video players re-request a dead video on a tight loop. Every request is a fresh
+/// extraction against YouTube, and that volume of failing requests is exactly what trips YouTube's
 /// "Sign in to confirm you're not a bot" check — the very thing this app exists to avoid. Once a video
-/// is known-gone we short-circuit before any yt-dlp runs and hand the player a 403 so it (ideally) gives
-/// up too.
+/// is known-gone we short-circuit before any extraction runs and hand the player a 403 so it (ideally)
+/// gives up too.
 ///
 /// The map is deliberately temporary (<see cref="Ttl"/>): "unavailable" is usually permanent, but a
 /// region block or a botched extraction can be transient, so an entry expires and the video gets one
@@ -27,8 +27,8 @@ public static class UnavailableVideoCache
     private static readonly ConcurrentDictionary<string, DateTime> Expiry = new();
 
     /// <summary>
-    /// yt-dlp phrases that mean the video is genuinely gone. Kept conservative: a bot-check or an
-    /// age-gate is NOT unavailability (those recover once cookies are refreshed), and marking them would
+    /// Extractor error phrases that mean the video is genuinely gone. Kept conservative: a bot-check or
+    /// an age-gate is NOT unavailability (those recover once cookies are refreshed), and marking them would
     /// wrongly suppress a perfectly good video — so those are excluded in <see cref="IsUnavailabilityError"/>.
     /// </summary>
     private static readonly string[] Markers =
@@ -47,8 +47,8 @@ public static class UnavailableVideoCache
     ];
 
     /// <summary>
-    /// Whether a yt-dlp error string indicates the video itself is gone (as opposed to a transient auth /
-    /// bot-check failure, which must NOT be cached — that would blackhole a good video for 30 minutes).
+    /// Whether an extractor error string indicates the video itself is gone (as opposed to a transient
+    /// auth / bot-check failure, which must NOT be cached — that would blackhole a good video for 30 minutes).
     /// </summary>
     public static bool IsUnavailabilityError(string? error)
     {

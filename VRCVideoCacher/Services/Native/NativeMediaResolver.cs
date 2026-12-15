@@ -12,7 +12,7 @@ namespace VRCVideoCacher.Services.Native;
 
 /// <summary>
 /// Resolves direct media URLs, HLS/DASH manifests, HTML pages and site-specific public endpoints into
-/// downloadable <see cref="MediaSource" /> entries without invoking yt-dlp.
+/// downloadable <see cref="MediaSource" /> entries without spawning an external downloader.
 /// </summary>
 public sealed partial class NativeMediaResolver
 {

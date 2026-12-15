@@ -33,7 +33,7 @@ public sealed class YouTubeExtractionException(string message) : Exception(messa
 
 public sealed class YouTubeClientProfile
 {
-    /// <summary>Internal yt-dlp-style profile name, e.g. "web" or "android_vr".</summary>
+    /// <summary>Internal extractor profile name, e.g. "web" or "android_vr".</summary>
     public required string Name { get; init; }
 
     /// <summary>Innertube clientName, e.g. "WEB" or "ANDROID_VR".</summary>
@@ -65,7 +65,7 @@ public sealed class YouTubeClientProfile
     };
 
     /// <summary>
-    /// Downgraded TVHTML5 client. Matches yt-dlp's default authenticated client (<c>tv_downgraded</c>):
+    /// Downgraded TVHTML5 client. Matches the traditional default authenticated client (<c>tv_downgraded</c>):
     /// with cookies it returns direct HTTPS formats without needing a GVS PO token, as long as the
     /// request carries the cookie auth headers and the player's signatureTimestamp.
     /// </summary>
@@ -233,7 +233,7 @@ public sealed class YouTubeMedia
     public string ClientName { get; init; } = "web";
     public JObject? RawPlayerResponse { get; init; }
 
-    public JObject ToYtDlpJson() => YouTubeJsonAdapter.ToYtDlpJson(this);
+    public JObject ToExtractorJson() => YouTubeJsonAdapter.ToExtractorJson(this);
 }
 
 public sealed record YouTubeMetadata(

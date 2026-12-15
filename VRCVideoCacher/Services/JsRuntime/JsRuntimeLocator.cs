@@ -28,7 +28,7 @@ public static class JsRuntimeLocator
     public static JsRuntimeSearchOptions CreateDefault() => new()
     {
         Preferred = ParseKind(ConfigManager.Instance.Config.JsRuntime),
-        BundledDenoPath = YtdlManager.Instance.DenoPath
+        BundledDenoPath = ToolManager.Instance.DenoPath
     };
 
     /// <summary>Maps the configured runtime name ("bun", "deno", "node") to a kind; unknown = null.</summary>

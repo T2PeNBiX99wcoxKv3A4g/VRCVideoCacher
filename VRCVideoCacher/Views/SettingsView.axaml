@@ -131,12 +131,6 @@
                                       ToolTip.Tip="{l:Localize SabrFilterVoiceBoostedAudioTooltip}" />
                         </StackPanel>
 
-                        <StackPanel Spacing="6" IsVisible="{Binding ShowAdvanced}">
-                            <TextBlock Text="{l:Localize SabrAdditionalArgs}"
-                                       Foreground="{StaticResource TextSecondaryBrush}" />
-                            <TextBox Text="{Binding SabrAdditionalArgs}"
-                                     PlaceholderText="{l:Localize OptionalArgumentsPlaceholder}" />
-                        </StackPanel>
                     </StackPanel>
                 </Border>
 
@@ -199,7 +193,7 @@
                     </StackPanel>
                 </Border>
 
-                <!-- yt-dlp & Tools -->
+                <!-- Tools -->
                 <Border Classes="card">
                     <StackPanel Spacing="16">
                         <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -232,13 +226,6 @@
                                 <ComboBoxItem Content="Node.js" />
                             </ComboBox>
                         </Grid>
-
-                        <StackPanel Spacing="6" IsVisible="{Binding ShowAdvanced}">
-                            <TextBlock Text="{l:Localize AdditionalYtdlpArgs}"
-                                       Foreground="{StaticResource TextSecondaryBrush}" />
-                            <TextBox Text="{Binding YtdlAdditionalArgs}"
-                                     PlaceholderText="{l:Localize OptionalArgumentsPlaceholder}" />
-                        </StackPanel>
 
                         <StackPanel Spacing="6" IsVisible="{Binding ShowAdvanced}">
                             <TextBlock Text="{l:Localize GitHubToken}" Foreground="{StaticResource TextSecondaryBrush}"

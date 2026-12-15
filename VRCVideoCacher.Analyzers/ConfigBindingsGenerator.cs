@@ -153,7 +153,7 @@ public sealed class ConfigBindingsGenerator : IIncrementalGenerator
 
     /// <summary>
     ///     Greedy match, closest names first: an exact name match always wins over one that only matches
-    ///     after dropping the yt-dlp prefix.
+    ///     after dropping the legacy Ytdl/Ytdlp prefix.
     /// </summary>
     private static List<Binding> Match(IReadOnlyList<IPropertySymbol> properties, IReadOnlyList<IFieldSymbol> fields)
     {

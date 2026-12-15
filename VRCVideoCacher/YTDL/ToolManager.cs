@@ -13,27 +13,14 @@ using VRCVideoCacher.Utils;
 namespace VRCVideoCacher.YTDL;
 
 [Singleton]
-public partial class YtdlManager
+public partial class ToolManager
 {
-    [PublicAPI] public readonly string CookiesPath = Path.Join(Program.DataPath, "youtube_cookies.txt");
-
-    [PublicAPI] public readonly string YtdlPath =
-        Path.Join(Program.UtilsPath, OperatingSystem.IsWindows() ? "yt-dlp.exe" : "yt-dlp");
-
     [PublicAPI] public readonly string DenoPath =
         Path.Join(Program.UtilsPath, OperatingSystem.IsWindows() ? "deno.exe" : "deno");
 
     [PublicAPI] public readonly string FfmpegPath =
         Path.Join(Program.UtilsPath, OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg");
 
-    // The SABR-capable yt-dlp build, used as the ONLY yt-dlp. It is a superset of mainline: everything
-    // that worked before still works, and SABR-only videos now extract and download too — which mainline
-    // cannot do at all.
-    //
-    // Note this is a fixed tag, not /releases/latest: the build is a PRERELEASE, and /latest skips those.
-    // Because the tag never changes ("sabr"), the up-to-date check must compare the release NAME
-    // ("sabr 2026.07.11.051141"), not the tag, or we would download once and never update again.
-    private const string YtdlpApiUrl = "https://api.github.com/repos/bashonly/yt-dlp/releases/tags/sabr";
     private const string FfmpegNightlyApiUrl = "https://api.github.com/repos/yt-dlp/FFmpeg-Builds/releases/latest";
     private const string FfmpegApiUrl = "https://api.github.com/repos/GyanD/codexffmpeg/releases/latest";
     private const string DenoApiUrl = "https://api.github.com/repos/denoland/deno/releases/latest";
@@ -69,73 +56,62 @@ public partial class YtdlManager
             }
     }
 
-
-    private YtdlManager()
+    private ToolManager()
     {
         // try to locate in PATH
         if (LaunchArgs.UseGlobalPath)
         {
-            YtdlPath = FileTools.Instance.LocateFile(OperatingSystem.IsWindows() ? "yt-dlp.exe" : "yt-dlp") ??
-                        throw new FileNotFoundException("Unable to find yt-dlp");
             DenoPath = FileTools.Instance.LocateFile(OperatingSystem.IsWindows() ? "deno.exe" : "deno") ??
-                        throw new FileNotFoundException("Unable to find Deno runtime");
+                       throw new FileNotFoundException("Unable to find Deno runtime");
             FfmpegPath = FileTools.Instance.LocateFile(OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg") ??
-                          string.Empty;
+                         string.Empty;
         }
 
-        Log.Debug("Using ytdl path: {YtdlPath}", YtdlPath);
+        Log.Debug("Using Deno path: {DenoPath}, FFmpeg path: {FfmpegPath}", DenoPath, FfmpegPath);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => OnExit();
     }
 
+    /// <summary>Deletes the old app-managed yt-dlp binary under the utils folder, if it was left behind.</summary>
     [PublicAPI]
-    public string GenerateYtdlArgs(List<string> args, string urlArg, string? cookiesPath = null)
+    public void RemoveManagedYtdlp()
     {
-        var globalArgs = new List<string>
+        var path = Path.Join(Program.UtilsPath, OperatingSystem.IsWindows() ? "yt-dlp.exe" : "yt-dlp");
+        Try.Run(() =>
         {
-            "--encoding utf-8",
-            "--ignore-config",
-            "--no-playlist",
-            "--no-warnings",
-            "--no-mtime",
-            // Emit machine-readable progress so downloads can drive a real percentage bar (see YtdlProgress).
-            "--progress",
-            "--newline"
-        };
-        args.AddRange(globalArgs);
-
-        if (File.Exists(FfmpegPath))
-            args.Add($"--ffmpeg-location \"{FfmpegPath}\"");
-
-        if (File.Exists(DenoPath))
-            args.Add($"--js-runtimes deno:\"{DenoPath}\"");
-        else
-            Log.Error("Deno runtime not found at path: {DenoPath}", DenoPath);
-
-        if (Program.IsCookiesEnabledAndValid())
-            args.Add($"--cookies \"{cookiesPath ?? CookiesPath}\"");
-
-        if (!string.IsNullOrEmpty(ConfigManager.Instance.Config.YtdlpAdditionalArgs))
-            args.Add(ConfigManager.Instance.Config.YtdlpAdditionalArgs);
-
-        args.Add(urlArg);
-        return string.Join(' ', args);
+            if (!File.Exists(path))
+                return;
+            var attributes = File.GetAttributes(path);
+            if (attributes.HasFlag(FileAttributes.ReadOnly))
+                File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+            File.Delete(path);
+            Log.Information("Removed legacy managed yt-dlp at {Path}", path);
+        }).OnFailure(ex => Log.Warning(ex, "Could not remove legacy managed yt-dlp at {Path}", path));
     }
 
     [PublicAPI]
-    public void StartYtdlUpdaterThread()
+    public void StartToolUpdaterThread()
     {
-        Task.Run(YtdlUpdaterTask);
+        Task.Run(ToolUpdaterTask);
     }
 
-    private async Task YtdlUpdaterTask()
+    private async Task ToolUpdaterTask()
     {
         const int interval = 60 * 60 * 1000; // 1 hour
         while (!Volatile.Read(ref _isExit))
         {
-            if (Volatile.Read(ref _isExit)) break;
             await Task.Delay(interval);
+            if (Volatile.Read(ref _isExit)) break;
             await VvcConfigService.Instance.GetConfig();
-            await TryDownloadYtdlp();
+            await Try.Run(TryDownloadDeno).OnFailure(ex =>
+            {
+                Log.Warning(ex, "Deno update check failed");
+                return Unit.TaskValue;
+            });
+            await Try.Run(TryDownloadFfmpeg).OnFailure(ex =>
+            {
+                Log.Warning(ex, "FFmpeg update check failed");
+                return Unit.TaskValue;
+            });
         }
     }
 
@@ -145,54 +121,6 @@ public partial class YtdlManager
         if (!string.IsNullOrWhiteSpace(ConfigManager.Instance.Config.GitHubToken))
             request.Headers.Authorization = new("Bearer", ConfigManager.Instance.Config.GitHubToken.Trim());
         return await HttpUtil.HttpClient.SendAsync(request);
-    }
-
-    [PublicAPI]
-    public async Task TryDownloadYtdlp()
-    {
-        if (!Directory.Exists(Program.UtilsPath))
-            throw new("Failed to get Utils path");
-
-        Log.Information("Checking for YT-DLP updates...");
-        using var response = await SendGitHubApiRequestAsync(YtdlpApiUrl);
-        if (!response.IsSuccessStatusCode)
-        {
-            Log.Warning("Failed to check for YT-DLP updates.");
-            return;
-        }
-
-        var data = await response.Content.ReadAsStringAsync();
-        var json = JsonConvert.DeserializeObject<GitHubRelease>(data);
-        if (json == null)
-        {
-            Log.Error("Failed to parse YT-DLP update response.");
-            return;
-        }
-
-        var currentYtdlVersion = Versions.Instance.CurrentVersion.Ytdlp;
-        if (!File.Exists(YtdlPath))
-            currentYtdlVersion = "Not Installed";
-        else if (!await CheckIfProcessStarts(YtdlPath))
-            currentYtdlVersion = "Not Working";
-
-        // See YtdlpApiUrl: the tag is a constant ("sabr"), so the release name carries the real version.
-        var latestVersion = string.IsNullOrEmpty(json.name) ? json.tag_name : json.name;
-        Log.Information("YT-DLP Current: {Installed} Latest: {Latest}", currentYtdlVersion, latestVersion);
-        if (string.IsNullOrEmpty(latestVersion))
-        {
-            Log.Warning("Failed to check for YT-DLP updates.");
-            return;
-        }
-
-        if (currentYtdlVersion == latestVersion)
-        {
-            Log.Information("YT-DLP is up to date.");
-            return;
-        }
-
-        Log.Information("YT-DLP is outdated. Updating...");
-
-        await DownloadYtdl(json);
     }
 
     [PublicAPI]
@@ -513,78 +441,6 @@ public partial class YtdlManager
         return !Path.IsPathRooted(relative)
                && relative != ".."
                && !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
-    }
-
-    private async Task DownloadYtdl(GitHubRelease json)
-    {
-        if (File.Exists(YtdlPath) && File.GetAttributes(YtdlPath).HasFlag(FileAttributes.ReadOnly))
-        {
-            Log.Warning("Skipping yt-dlp download because location is unwritable.");
-            return;
-        }
-
-        string assetName;
-        if (OperatingSystem.IsWindows())
-            assetName = "yt-dlp.exe";
-        else if (OperatingSystem.IsLinux())
-            assetName = RuntimeInformation.OSArchitecture switch
-            {
-                Architecture.X64 => "yt-dlp_linux",
-                Architecture.Arm64 => "yt-dlp_linux_aarch64",
-                _ => throw new($"Unsupported architecture {RuntimeInformation.OSArchitecture}")
-            };
-        else
-            throw new($"Unsupported operating system {Environment.OSVersion}");
-
-        foreach (var assetVersion in json.assets.Where(assetVersion => assetVersion.name == assetName))
-        {
-            if (assetVersion.name != assetName)
-                continue;
-
-            if (string.IsNullOrEmpty(Program.UtilsPath))
-                throw new("Failed to get YT-DLP path");
-
-            // Ensure directory exists
-            var ytdlDir = Path.GetDirectoryName(YtdlPath);
-            if (!string.IsNullOrEmpty(ytdlDir))
-                Directory.CreateDirectory(ytdlDir);
-
-            using var activity = StatusService.Begin(StatusCategory.Provisioning,
-                string.Format(Localizer.Get("StatusDownloading"), "yt-dlp"), key: ToolVerifier.YtDlpKey);
-
-            var report = activity.Report;
-
-            async Task DownloadAsync()
-            {
-                using var response = await HttpUtil.DownloadClient.GetAsync(assetVersion.browser_download_url,
-                    HttpCompletionOption.ResponseHeadersRead);
-                response.EnsureSuccessStatusCode();
-                await using var stream = new ProgressStream(
-                    await response.Content.ReadAsStreamAsync(), response.Content.Headers.ContentLength,
-                    report, DownloadStallTimeout);
-                await using var fileStream = new FileStream(YtdlPath, FileMode.Create, FileAccess.Write, FileShare.None);
-                await stream.CopyToAsync(fileStream);
-            }
-
-            try
-            {
-                await RetryAsync(DownloadAsync, "yt-dlp download");
-            }
-            catch (Exception ex)
-            {
-                Log.Error(ex, "yt-dlp download failed after retries.");
-                return;
-            }
-
-            Log.Information("Downloaded YT-DLP.");
-            FileTools.Instance.MarkFileExecutable(YtdlPath);
-            // Must match what TryDownloadYtdlp compares against, or every check re-downloads.
-            Versions.Instance.CurrentVersion.Ytdlp = string.IsNullOrEmpty(json.name) ? json.tag_name : json.name;
-            Versions.Instance.Save();
-            return;
-        }
-
-        throw new("Failed to download YT-DLP");
     }
 
     private async Task<bool> CheckIfProcessStarts(string path, string arg = "--version")

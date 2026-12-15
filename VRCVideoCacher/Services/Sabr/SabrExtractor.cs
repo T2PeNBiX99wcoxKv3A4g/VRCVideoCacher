@@ -6,13 +6,12 @@ using VRCVideoCacher.Utils;
 namespace VRCVideoCacher.Services.Sabr;
 
 /// <summary>
-/// Turns a YouTube URL into a <see cref="SabrSource"/> by running yt-dlp once, purely as a link
-/// extractor. yt-dlp's <c>-J</c> output already carries every SABR handle we need under each format's
-/// <c>_sabr_config</c>, so we never reimplement Innertube — we only take over the protocol itself.
+/// Turns a YouTube URL into a <see cref="SabrSource"/> using our native Innertube extraction.
+/// Each format carries the SABR handles we need under <c>_sabr_config</c>.
 /// </summary>
 internal static class SabrExtractor
 {
-    // ClientName enum values from the innertube schema. We do not care WHICH client yt-dlp hands us — it
+    // ClientName enum values from the innertube schema. We do not care WHICH client extraction used — it
     // varies over time and by account — only that we can map its name to the enum the request needs.
     private static readonly Dictionary<string, int> ClientNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -76,13 +75,13 @@ internal static class SabrExtractor
     /// Restrict to fMP4 tracks (H.264 + AAC). Required when the fragments are served to HLS directly:
     /// HLS cannot carry WebM segments, and YouTube only ships Opus and VP9/AV1 in WebM.
     /// </param>
-    public static async Task<SabrSource> ExtractAsync(string videoUrl, int maxHeight, string ytdlpPath,
-        string? cookiesPath, ILogger log, CancellationToken ct = default, bool fmp4Only = false)
+    public static async Task<SabrSource> ExtractAsync(string videoUrl, int maxHeight, ILogger log,
+        CancellationToken ct = default, bool fmp4Only = false)
     {
-        // A Premium account is served ad-free web SABR and, per yt-dlp's not_required_for_premium, needs
-        // NO GVS PO token — so once we know the account is Premium we stop minting one (and stop waiting
-        // on the provider). We only learn Premium status FROM an extraction, so the first run still uses
-        // the provider; _accountIsPremium then latches it for every run after.
+        // A Premium account is served ad-free web SABR and needs NO GVS PO token — so once we know the
+        // account is Premium we stop minting one (and stop waiting on the provider). We only learn
+        // Premium status FROM an extraction, so the first run still uses the provider; _accountIsPremium
+        // then latches it for every run after.
         var usePotProvider = !_accountIsPremium;
 
         if (usePotProvider && !await BgUtilPotProvider.WaitReadyAsync(PotProviderTimeout, ct))
@@ -92,7 +91,7 @@ internal static class SabrExtractor
         var json = await ExtractJsonAsync(videoUrl, log, ct, usePotProvider);
 
         var videoId = json["id"]?.Value<string>()
-                      ?? throw new SabrException("yt-dlp returned no video id");
+                      ?? throw new SabrException("Extraction returned no video id");
 
         // We drive SABR through the WEB client only. For a non-Premium account these formats carry a GVS
         // PO token (minted by the bgutil provider, surfaced in _sabr_config.po_token) that the SABR server
@@ -110,8 +109,8 @@ internal static class SabrExtractor
             if (!usePotProvider)
                 _accountIsPremium = false;
             throw new SabrException(
-                "No web-client SABR formats found. yt-dlp may not have used the web client — check cookies " +
-                "and that the bgutil plugin loaded (--plugin-dirs).");
+                "No web-client SABR formats found. Extraction may not have used the web client — check " +
+                "cookies and that the bgutil PO token provider is available.");
         }
 
         var client = ClientOf(formats[0]);
@@ -127,10 +126,10 @@ internal static class SabrExtractor
         var hdr = IsHdr(video);
         var config = video["_sabr_config"]!;
 
-        // live_status rides in _sabr_config (yt-dlp _video.py:3765). Only "is_live" is a live fetch —
-        // "post_live" is a finished broadcast being turned into a VOD, which behaves as a VOD and does
-        // have an index. target_duration_sec (:3814) is the segment length; measured as 2 on a real
-        // stream, so never assume a default.
+        // live_status rides in _sabr_config. Only "is_live" is a live fetch — "post_live" is a finished
+        // broadcast being turned into a VOD, which behaves as a VOD and does have an index.
+        // target_duration_sec is the segment length; measured as 2 on a real stream, so never assume a
+        // default.
         var liveStatus = config["live_status"]?.Value<string>();
         var isLive = string.Equals(liveStatus, "is_live", StringComparison.Ordinal);
         var targetDurationSec = config["target_duration_sec"]?.Value<int?>() ?? 0;
@@ -148,8 +147,8 @@ internal static class SabrExtractor
                            ?? throw new SabrException("SABR format carried no streaming URL");
 
         // A YouTube Premium session is served an ad-free stream tagged with a content tier (ctier) in the
-        // streaming URL and, per yt-dlp's gvs_pot_required(..., not_required_for_premium), does NOT need a
-        // GVS PO token — so bgutil being down (or simply declining to mint one) must not block Premium
+        // streaming URL and does NOT need a GVS PO token — so bgutil being down (or simply declining to
+        // mint one) must not block Premium
         // playback. A non-Premium web session with no token gets no SABR formats at all, so it already
         // failed the "no web-client SABR formats" check above and never reaches here; hence a missing
         // token is only fatal when we are not Premium.
@@ -197,8 +196,8 @@ internal static class SabrExtractor
     /// Language is chosen BEFORE codec/bitrate (see <see cref="PickAudioLanguage"/>): YouTube auto-dubs
     /// a video into a dozen-plus languages that all share the original's itag, and the dubs frequently
     /// have a HIGHER bitrate than the source — so picking on bitrate alone silently returns a dub. The
-    /// non-SABR path avoids this by leaning on yt-dlp's default sort (original first) plus the operator's
-    /// Preferred Dub Language; this mirrors that.
+    /// non-SABR path avoids this by preferring the original track plus the operator's Preferred Dub
+    /// Language; this mirrors that.
     /// </summary>
     private static JToken? PickAudio(List<JToken> formats, bool fmp4Only)
     {
@@ -237,7 +236,7 @@ internal static class SabrExtractor
     /// <summary>
     /// Narrows the audio formats to the wanted language before codec/bitrate selection.
     ///
-    /// yt-dlp tags the source track with the highest <c>language_preference</c> (10) and an
+    /// The extractor tags the source track with the highest <c>language_preference</c> (10) and an
     /// "original (default)" note, and every auto-dub with -1. So:
     /// <list type="bullet">
     ///   <item>Preferred Dub Language set and available ⇒ just those formats.</item>
@@ -327,15 +326,15 @@ internal static class SabrExtractor
         return kept.Count > 0 ? kept : formats;
     }
 
-    /// <summary>DRC (volume-normalised) audio — yt-dlp joins a "-drc" suffix onto the format id.</summary>
+    /// <summary>DRC (volume-normalised) audio — the extractor adds a "-drc" suffix onto the format id.</summary>
     private static bool IsDrc(JToken format) =>
         format["format_id"]?.Value<string>()?.EndsWith("-drc", StringComparison.Ordinal) == true;
 
-    /// <summary>AI "voice boosted" audio — yt-dlp joins a "-vb" suffix onto the format id.</summary>
+    /// <summary>AI "voice boosted" audio — the extractor adds a "-vb" suffix onto the format id.</summary>
     private static bool IsVoiceBoosted(JToken format) =>
         format["format_id"]?.Value<string>()?.EndsWith("-vb", StringComparison.Ordinal) == true;
 
-    /// <summary>AI "super resolution" (upscaled) video — yt-dlp joins a "-sr" suffix onto the format id.</summary>
+    /// <summary>AI "super resolution" (upscaled) video — the extractor adds a "-sr" suffix onto the format id.</summary>
     private static bool IsSuperResolution(JToken format) =>
         format["format_id"]?.Value<string>()?.EndsWith("-sr", StringComparison.Ordinal) == true;
 
@@ -344,10 +343,9 @@ internal static class SabrExtractor
         && !range.Equals("SDR", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Whether yt-dlp extracted this as a YouTube Premium session. Premium streams are ad-free and carry
-    /// a content tier (<c>ctier</c>) in the streaming URL; a non-Premium web session has none. yt-dlp
-    /// does not surface its own Premium detection in the <c>-J</c> output, so this URL marker is the
-    /// signal we have — and it lines up exactly with the browser's Premium web SABR request.
+    /// Whether extraction returned a YouTube Premium session. Premium streams are ad-free and carry a
+    /// content tier (<c>ctier</c>) in the streaming URL; a non-Premium web session has none. This URL
+    /// marker lines up exactly with the browser's Premium web SABR request.
     /// </summary>
     private static bool IsPremiumStream(string streamingUrl) =>
         Uri.TryCreate(streamingUrl, UriKind.Absolute, out var uri)
@@ -408,7 +406,7 @@ internal static class SabrExtractor
             var client = await YouTubeClient.CreateDefaultAsync(usePotProvider, Program.IsCookiesEnabledAndValid(), ct,
                 YouTubeClientProfile.Web, YouTubeClientProfile.Web);
             log.Debug("[sabr-extract] extracting {Url} (pot={Pot})", videoUrl, usePotProvider);
-            return await client.GetYtDlpJsonAsync(videoUrl, ct);
+            return await client.GetExtractorJsonAsync(videoUrl, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

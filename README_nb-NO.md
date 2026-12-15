@@ -26,7 +26,7 @@ YouTube har gått over til en ny strømmeprotokoll som kalles **SABR**, som vanl
 - 🍪 **Omgår «Logg på for å bekrefte at du ikke er en robot»** ved hjelp av YouTube-informasjonskapslene dine og en selvstyrt PO-token-tilbyder — ingen manuelt oppsett kreves.
 - 💾 **Lokal videohurtigbuffer** med en konfigurerbar størrelsesgrense, slik at gjentatte avspillinger lastes inn umiddelbart og sparer båndbredde.
 - 🖥️ **Skrivebordsapp** med oversikt, hurtigbufferleser, nedlastingskø, avspillingshistorikk og loggvisning. Kan minimeres til systemkurven eller kjøres uten grafisk grensesnitt med `--nogui`.
-- 🔄 **Selvoppdaterende** — holder seg selv og verktøyene sine (yt-dlp, FFmpeg, Deno) oppdatert automatisk.
+- 🔄 **Selvoppdaterende** — holder seg selv og verktøyene sine (FFmpeg og Deno) oppdatert automatisk.
 - 🎮 Fungerer med **VRChat** og **Resonite**, på **Windows** og **Linux**.
 
 ### Hvordan fungerer det?

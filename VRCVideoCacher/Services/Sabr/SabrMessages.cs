@@ -1,8 +1,8 @@
 namespace VRCVideoCacher.Services.Sabr;
 
-// The SABR wire schema, reverse-engineered by the yt-dlp SABR work. Field numbers are load-bearing
-// and are NOT sequential — they are transcribed from
-// yt-dlp/yt_dlp/extractor/youtube/_proto/videostreaming/*. Do not "tidy" them.
+// The SABR wire schema, reverse-engineered from YouTube's web SABR protocol. Field numbers are
+// load-bearing and are NOT sequential — they come from the wire format and the player's protobuf
+// definitions. Do not "tidy" them.
 //
 // Only what a read-only VOD fetch needs is modelled: live/DVR, ads, captions and onesie are omitted.
 
@@ -124,8 +124,8 @@ internal sealed class ClientAbrState : IProtoMessage
 }
 
 /// <summary>
-/// The schema also has hl(1), gl(2), visitor_data(14) and user_agent(15), but yt-dlp populates none
-/// of them for SABR, so neither do we — these are exactly the fields it puts on the wire.
+/// The schema also has hl(1), gl(2), visitor_data(14) and user_agent(15), but the web SABR request
+/// populates none of them, so neither do we — these are exactly the fields seen on the wire.
 /// </summary>
 internal sealed class ClientInfo : IProtoMessage
 {
@@ -396,7 +396,7 @@ internal sealed class SabrContextUpdate
     public bool SendByDefault;
     public int WritePolicy; // 1 = OVERWRITE, 2 = KEEP_EXISTING (0 = unspecified ⇒ invalid)
 
-    /// <summary>yt-dlp ignores updates missing any of type/value/write_policy.</summary>
+    /// <summary>Updates missing any of type/value/write_policy are ignored.</summary>
     public bool IsValid => Type != 0 && Value is { Length: > 0 } && WritePolicy != 0;
 
     public static SabrContextUpdate Decode(ReadOnlySpan<byte> data)

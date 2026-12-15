@@ -3,12 +3,12 @@ using Newtonsoft.Json.Linq;
 namespace VRCVideoCacher.Services.YouTube;
 
 /// <summary>
-/// Produces a <c>yt-dlp -J</c> shaped object from the typed media model so existing consumers
+/// Produces a legacy extractor-shaped JSON object from the typed media model so existing consumers
 /// (SabrExtractor, VideoId metadata readers) can consume it unchanged.
 /// </summary>
 public static class YouTubeJsonAdapter
 {
-    public static JObject ToYtDlpJson(YouTubeMedia media)
+    public static JObject ToExtractorJson(YouTubeMedia media)
     {
         var root = new JObject();
         Set(root, "_type", "video");

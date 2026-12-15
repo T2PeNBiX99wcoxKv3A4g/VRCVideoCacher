@@ -105,7 +105,7 @@ public partial class VideoId
             try
             {
                 var client = await CreateYouTubeClientAsync();
-                var json = await client.GetYtDlpJsonAsync(url);
+                var json = await client.GetExtractorJsonAsync(url);
                 return json.ToString(Formatting.None);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

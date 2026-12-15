@@ -12,8 +12,8 @@ namespace VRCVideoCacher.Services;
 /// <summary>
 /// Serves uncached YouTube videos to AVPro as a <b>seekable</b> HLS VOD, fetched live over SABR.
 ///
-/// YouTube is moving to SABR delivery, which is not a plain URL AVPro can play. We speak the protocol
-/// ourselves (<see cref="SabrClient"/>; yt-dlp is only a link extractor) and republish it as HLS.
+/// YouTube is moving to SABR delivery, which is not a plain URL AVPro can play. We extract natively and
+/// speak the protocol ourselves (<see cref="SabrClient"/>) and republish it as HLS.
 ///
 /// The playlist is published complete, with ENDLIST, after one round-trip — the exact per-fragment
 /// timeline rides at the head of each track (sidx for fMP4, Matroska Cues for WebM). That is what gives
@@ -188,14 +188,10 @@ public static class SabrRestreamService
 
         var maxHeight = ConfigManager.Instance.Config.YouTubeMaxResolution;
 
-        var cookies = Program.IsCookiesEnabledAndValid() ? YtdlManager.Instance.CookiesPath : null;
-
         // Extract once, here, because liveness is only knowable from the extraction — and a live
         // broadcast needs an entirely different session. The result is handed to whichever session we
-        // build, so this costs no extra yt-dlp run.
-        // The one yt-dlp we ship is the SABR-capable build, used here purely as a link extractor (-J).
-        var source = await SabrExtractor.ExtractAsync(videoInfo.VideoUrl, maxHeight, YtdlManager.Instance.YtdlPath,
-            cookies, Log);
+        // build, so this costs no extra extraction run.
+        var source = await SabrExtractor.ExtractAsync(videoInfo.VideoUrl, maxHeight, Log);
 
         if (source.IsLive)
         {
@@ -207,11 +203,11 @@ public static class SabrRestreamService
             }
 
             return await SabrLiveSession.StartAsync(videoId, source, HlsRootPath,
-                YtdlManager.Instance.FfmpegPath, Log);
+                ToolManager.Instance.FfmpegPath, Log);
         }
 
         var session = await SabrHlsSession.StartAsync(videoId, videoInfo.VideoUrl, maxHeight, HlsRootPath,
-            YtdlManager.Instance.YtdlPath, YtdlManager.Instance.FfmpegPath, cookies, Log, source);
+            ToolManager.Instance.FfmpegPath, Log, source);
 
         if (CacheConverges)
             session.OnFullyFetched = WriteCacheFileAsync;

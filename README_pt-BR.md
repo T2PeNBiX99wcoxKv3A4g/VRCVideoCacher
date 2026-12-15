@@ -26,7 +26,7 @@ O YouTube vem migrando para um novo protocolo de streaming chamado **SABR**, que
 - 🍪 **Contorna o "Faça login para confirmar que você não é um robô"** usando seus cookies do YouTube mais um provedor de token PO gerenciado automaticamente — sem configuração manual.
 - 💾 **Cache de vídeos local** com limite de tamanho configurável, para que reproduções repetidas carreguem instantaneamente e economizem banda.
 - 🖥️ **Aplicativo desktop** com painel, navegador de cache, fila de downloads, histórico de reprodução e visualizador de logs. Minimiza para a bandeja do sistema, ou rode sem interface com `--nogui`.
-- 🔄 **Autoatualizável** — mantém a si mesmo e suas ferramentas (yt-dlp, FFmpeg, Deno) sempre atualizados automaticamente.
+- 🔄 **Autoatualizável** — mantém a si mesmo e suas ferramentas (FFmpeg e Deno) sempre atualizados automaticamente.
 - 🎮 Funciona com **VRChat** e **Resonite**, no **Windows** e no **Linux**.
 
 ### Como funciona?

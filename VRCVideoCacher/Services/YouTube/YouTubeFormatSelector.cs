@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 namespace VRCVideoCacher.Services.YouTube;
 
 /// <summary>
-/// Small yt-dlp-compatible subset of format selector syntax used by YouTubeHandler:
+/// Small subset of format selector syntax used by YouTubeHandler:
 /// <c>(mp4/best)[height&lt;=?1080][vcodec!^=av01][language=en]</c>.
 /// </summary>
 public static partial class YouTubeFormatSelector
@@ -33,7 +33,7 @@ public static partial class YouTubeFormatSelector
 
     /// <summary>
     /// Maps the YouTube download settings onto separate video/audio selector strings, matching the
-    /// format preferences of the old yt-dlp <c>-f</c> arguments: MKV prefers AV1 then VP9 then H.264
+    /// format preferences of the old command-line <c>-f</c> arguments: MKV prefers AV1 then VP9 then H.264
     /// with m4a/opus audio; MP4 (potato mode) prefers H.264 then AV1 with m4a audio.
     /// </summary>
     public static (string Video, string Audio) BuildDownloadSelectors(bool mkv, int maxHeight, bool allowAv1,

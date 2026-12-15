@@ -42,7 +42,7 @@ public sealed record DownloadOptions
     /// </summary>
     public TimeSpan? LiveRefreshInterval { get; init; }
 
-    /// <summary>Maps the app configuration onto downloader options without touching yt-dlp.</summary>
+    /// <summary>Maps the app configuration onto downloader options.</summary>
     public static DownloadOptions FromConfig(DownloadFormat format, bool useYouTubeLimits = false)
     {
         var config = ConfigManager.Instance.Config;
@@ -66,7 +66,7 @@ public sealed record DownloadResult(bool Success, long BytesWritten, string? Err
 
 /// <summary>
 /// Pure-C# media downloader: direct HTTP files, HLS playlists (clear and AES-128, VOD and live,
-/// separate audio renditions), and ffmpeg remux/merge. It never invokes yt-dlp.
+/// separate audio renditions), and ffmpeg remux/merge.
 /// </summary>
 public sealed class DirectMediaDownloader
 {
@@ -706,7 +706,7 @@ public sealed class DirectMediaDownloader
 
     private async Task<(bool Success, string Error)> RunFfmpegAsync(IReadOnlyList<string> args, CancellationToken ct)
     {
-        var ffmpegPath = _ffmpegPath ?? YtdlManager.Instance.FfmpegPath;
+        var ffmpegPath = _ffmpegPath ?? ToolManager.Instance.FfmpegPath;
         if (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath))
             return (false, $"ffmpeg not found at {ffmpegPath}");
 

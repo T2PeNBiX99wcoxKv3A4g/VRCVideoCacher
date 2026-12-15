@@ -38,8 +38,9 @@ public sealed class CookieSnapshot(ImmutableArray<CookieEntry> cookies)
 ///     through one async gate. On Windows the jar is encrypted with DPAPI (CurrentUser scope plus
 ///     per-app entropy); other platforms write owner-only (0600) plaintext inside the container.
 ///     Writes go to a temporary file in the same directory and then replace the target, keeping a
-///     <c>.bak</c> copy of the previous jar. A legacy Netscape file can be read as a fallback and
-///     optionally kept in sync for yt-dlp while the rest of the app migrates.
+///     <c>.bak</c> copy of the previous jar. A legacy plaintext Netscape file can be imported as a
+///     fallback when the encrypted store is missing or unreadable; it is migrated once and then
+///     removed, and is never written as a mirror.
 /// </summary>
 public sealed class CookieStore : IAsyncDisposable
 {
@@ -67,8 +68,9 @@ public sealed class CookieStore : IAsyncDisposable
 
     /// <summary>
     ///     <paramref name="storePath" /> defaults to <c>cookies.dat</c> in <see cref="Program.DataPath" />.
-    ///     When <paramref name="legacyPlaintextPath" /> is set, the plaintext Netscape jar is still written
-    ///     there on save and read as a fallback when the encrypted store is missing or unreadable.
+    ///     When <paramref name="legacyPlaintextPath" /> is set, the plaintext Netscape jar is read as a
+    ///     fallback when the encrypted store is missing or unreadable, migrated to the encrypted store,
+    ///     and then removed. It is never written.
     /// </summary>
     public CookieStore(string? storePath = null, string? legacyPlaintextPath = null, TimeSpan? saveDebounce = null)
     {
@@ -114,8 +116,9 @@ public sealed class CookieStore : IAsyncDisposable
     public event Action? Changed;
 
     /// <summary>
-    ///     Loads the encrypted store, then its backup, then the legacy plaintext jar. Missing, corrupt
-    ///     and undecryptable files are treated as absent instead of throwing.
+    ///     Loads the encrypted store, then its backup, then the legacy plaintext jar (migrating it to the
+    ///     encrypted store and removing it on success). Missing, corrupt and undecryptable files are
+    ///     treated as absent instead of throwing.
     /// </summary>
     public async Task<bool> LoadAsync(CancellationToken ct = default)
     {
@@ -130,15 +133,40 @@ public sealed class CookieStore : IAsyncDisposable
                     Log.Warning("Recovered the cookie store from backup {Path}", BackupPath);
             }
 
+            var migratedFromLegacy = false;
             if (entries is null && LegacyPlaintextPath is { } legacy)
             {
                 entries = await ReadLegacyAsync(legacy, ct).ConfigureAwait(false);
                 if (entries is not null)
-                    Log.Warning("Loaded cookies from the legacy plaintext file {Path}", legacy);
+                {
+                    migratedFromLegacy = true;
+                    Log.Warning("Migrating cookies from the legacy plaintext file {Path}", legacy);
+                }
             }
 
             _snapshot = entries is null ? CookieSnapshot.Empty : new CookieSnapshot(entries.Value);
-            Volatile.Write(ref _dirty, 0);
+            Volatile.Write(ref _dirty, migratedFromLegacy ? 1 : 0);
+
+            if (migratedFromLegacy && LegacyPlaintextPath is { } migratedLegacy)
+            {
+                try
+                {
+                    await WriteStoreCoreAsync(FormatNetscape(_snapshot.Cookies), ct).ConfigureAwait(false);
+                    Volatile.Write(ref _dirty, 0);
+                    var removed = Try.Run(() => File.Delete(migratedLegacy)).IsSuccess;
+                    if (removed)
+                        Log.Information("Migrated cookies to the encrypted store at {Path} and removed {Legacy}",
+                            StorePath, migratedLegacy);
+                    else
+                        Log.Warning("Migrated cookies to the encrypted store at {Path}, but could not remove {Legacy}",
+                            StorePath, migratedLegacy);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Log.Warning(ex, "Could not save the migrated cookie store to {Path}", StorePath);
+                }
+            }
+
             return entries is not null;
         }
         finally
@@ -268,31 +296,6 @@ public sealed class CookieStore : IAsyncDisposable
         }
     }
 
-    /// <summary>Synchronous replace for yt-dlp cookie-jar synchronisation paths that cannot await.</summary>
-    public void ReplaceFromNetscapeSync(string content)
-    {
-        var entries = ParseNetscape(content, []);
-        var changed = false;
-        _gate.Wait();
-        try
-        {
-            var current = _snapshot.Cookies;
-            if (entries.Length != current.Length || !entries.SequenceEqual(current))
-            {
-                _snapshot = new CookieSnapshot(entries);
-                Volatile.Write(ref _dirty, 1);
-                changed = true;
-            }
-        }
-        finally
-        {
-            _gate.Release();
-        }
-
-        if (changed)
-            Changed?.Invoke();
-    }
-
     /// <summary>Synchronous last-chance save for process-exit handlers that cannot await.</summary>
     public bool FlushOnExit()
     {
@@ -398,8 +401,6 @@ public sealed class CookieStore : IAsyncDisposable
         try
         {
             await WriteAtomicAsync(StorePath, file, ct).ConfigureAwait(false);
-            if (LegacyPlaintextPath is { } legacy)
-                await WriteAtomicAsync(legacy, Encoding.UTF8.GetBytes(netscape), ct).ConfigureAwait(false);
         }
         finally
         {
@@ -413,8 +414,6 @@ public sealed class CookieStore : IAsyncDisposable
         try
         {
             writeAtomic(StorePath, file);
-            if (LegacyPlaintextPath is { } legacy)
-                writeAtomic(legacy, Encoding.UTF8.GetBytes(netscape));
         }
         finally
         {

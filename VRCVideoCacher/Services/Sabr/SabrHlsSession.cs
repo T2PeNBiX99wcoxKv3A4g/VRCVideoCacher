@@ -111,8 +111,7 @@ internal sealed class SabrHlsSession : ISabrSession
     }
 
     public static async Task<SabrHlsSession> StartAsync(string videoId, string videoUrl, int maxHeight,
-        string rootDir, string ytdlpPath, string ffmpegPath, string? cookiesPath, ILogger log,
-        SabrSource? preExtracted = null)
+        string rootDir, string ffmpegPath, ILogger log, SabrSource? preExtracted = null)
     {
         var dir = Path.Combine(rootDir, videoId);
         if (Directory.Exists(dir))
@@ -123,10 +122,10 @@ internal sealed class SabrHlsSession : ISabrSession
         var sw = Stopwatch.StartNew();
 
         Task<SabrSource> Extract(CancellationToken ct) =>
-            SabrExtractor.ExtractAsync(videoUrl, maxHeight, ytdlpPath, cookiesPath, log, ct);
+            SabrExtractor.ExtractAsync(videoUrl, maxHeight, log, ct);
 
         // The caller may already have extracted (it has to, to tell live from VOD) — reuse it rather
-        // than paying for a second yt-dlp run on every play.
+        // than paying for a second extraction run on every play.
         var source = preExtracted ?? await Extract(CancellationToken.None);
 
         // One round-trip: both tracks' indexes ride at the head of their streams, so the whole timeline
@@ -463,7 +462,7 @@ internal sealed class SabrHlsSession : ISabrSession
         });
     }
 
-    /// <summary>init + every fragment in order is a complete, playable stream — exactly how yt-dlp builds one.</summary>
+    /// <summary>init + every fragment in order is a complete, playable stream.</summary>
     private async Task ConcatTrackAsync(string path, bool isVideo, int count, CancellationToken ct)
     {
         await using var output = File.Create(path);

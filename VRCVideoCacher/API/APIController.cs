@@ -34,14 +34,8 @@ public class ApiController : WebApiController
             return;
         }
 
-        // yt-dlp rewrites the cookie jar on exit, so updating it while a yt-dlp is running would race
-        // it and lose one side's rotated session tokens — which is exactly what gets us bot-checked.
-        // See YtdlCookieJar. The store is the source of truth and flushes the legacy Netscape file.
-        await using (await YtdlCookieJar.AcquireAsync())
-        {
-            await Program.Cookies.ReplaceFromHeaderStringAsync(cookies);
-            await Program.Cookies.FlushAsync();
-        }
+        await Program.Cookies.ReplaceFromHeaderStringAsync(cookies);
+        await Program.Cookies.FlushAsync();
 
         HttpContext.Response.StatusCode = 200;
         await HttpContext.SendStringAsync("Cookies received.", "text/plain", Encoding.UTF8);
@@ -177,7 +171,7 @@ public class ApiController : WebApiController
             return;
         }
 
-        // A player that loops on a deleted video would otherwise make us re-run yt-dlp against YouTube on
+        // A player that loops on a deleted video would otherwise make us re-extract against YouTube on
         // every request, which is exactly what gets us bot-checked. If we already learned the video is
         // gone, refuse it here — before any YouTube contact — with a 403 so the player stops asking.
         if (videoInfo.UrlType == UrlType.YouTube && UnavailableVideoCache.IsUnavailable(videoInfo.VideoId))
@@ -193,12 +187,12 @@ public class ApiController : WebApiController
             return;
         }
 
-        // Direct live streams (MPEG-TS / HLS / DASH) are player-native: probing them with yt-dlp only
+        // Direct live streams (MPEG-TS / HLS / DASH) are player-native: probing them with extraction only
         // adds latency and can turn a perfectly playable stream into a 401. Pass one through only after
         // confirming it actually serves media; otherwise return empty rather than a dead URL. This
         // applies to both players: AVPro decodes these containers natively, and the Unity player could
-        // not have played a live stream through the old yt-dlp path either — the difference is that the
-        // short path skips a pointless probe. Verification still guarantees the URL is real media.
+        // not have played a live stream through the old extraction path either — the difference is that
+        // the short path skips a pointless probe. Verification still guarantees the URL is real media.
         if (videoInfo.UrlType == UrlType.Other &&
             DirectStreamProbe.IsDirectStreamUrl(videoInfo.VideoUrl))
         {
@@ -304,7 +298,7 @@ public class ApiController : WebApiController
             Log.Warning("Forced SABR restream failed; falling back to normal resolution.");
 
             // The SABR extract may have just learned the video is gone (deleted/private). If so, don't
-            // fall through to another yt-dlp call for the same dead video — refuse it now.
+            // fall through to another extraction call for the same dead video — refuse it now.
             if (UnavailableVideoCache.IsUnavailable(videoInfo.VideoId))
             {
                 await RespondVideoUnavailable(videoInfo.VideoId);
@@ -347,8 +341,8 @@ public class ApiController : WebApiController
                 }
 
                 HttpContext.Response.StatusCode = 500;
-                // Never echo yt-dlp's stderr to the player: it carries local paths, the cookie-jar path and
-                // the Windows user name. The details are already in the log above.
+                // Never echo extractor details to the player: they can carry local paths and the Windows
+                // user name. The details are already in the log above.
                 await HttpContext.SendStringAsync("Video unavailable.", "text/plain", Encoding.UTF8);
                 return;
             }

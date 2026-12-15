@@ -36,7 +36,6 @@ public partial class Versions
 
 public class VersionJson
 {
-    public string Ytdlp { get; set; } = string.Empty;
     public string Ffmpeg { get; set; } = string.Empty;
     public string Deno { get; set; } = string.Empty;
     public string BgUtil { get; set; } = string.Empty;
