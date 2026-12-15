@@ -307,8 +307,8 @@ public partial class VideoDownloader
             var audio = YouTubeFormatSelector.Select(media.Formats, audioSelector);
 
             var success = video?.Protocol == "sabr" || audio?.Protocol == "sabr"
-                ? await DownloadYouTubeSabrAsync(url, tempDownloadPath, videoInfo.DownloadFormat == DownloadFormat.MKV,
-                    config.YouTubeMaxResolution, activity, safeVideoId)
+                ? await DownloadYouTubeSabrWithFallbackAsync(url, tempDownloadPath, videoInfo.DownloadFormat,
+                    activity, safeVideoId)
                 : await DownloadYouTubeDirectAsync(media, video, audio, tempDownloadPath, videoInfo.DownloadFormat,
                     activity, safeVideoId);
             if (!success)
@@ -402,6 +402,40 @@ public partial class VideoDownloader
 
         Log.Error("Failed to download YouTube Video: {VideoId} {Error}", videoId, result.Error);
         return false;
+    }
+
+    private async Task<bool> DownloadYouTubeSabrWithFallbackAsync(string url, string outputPath,
+        DownloadFormat format, StatusActivity activity, string videoId)
+    {
+        try
+        {
+            return await DownloadYouTubeSabrAsync(url, outputPath, format == DownloadFormat.MKV,
+                ConfigManager.Instance.Config.YouTubeMaxResolution, activity, videoId);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.Warning(ex, "SABR download failed for {VideoId}; falling back to a non-SABR download", videoId);
+        }
+
+        // Re-extract with profiles that never expose SABR formats: authenticated sessions use
+        // TVHTML5 (cookies + signatureTimestamp), anonymous/expired sessions fall back to Android VR.
+        var client = await YouTubeClient.CreateDefaultAsync(usePotProvider: false,
+            useCookies: Program.IsCookiesEnabledAndValid(),
+            primary: YouTubeClientProfile.TvDowngraded, fallback: YouTubeClientProfile.AndroidVr);
+        var media = await client.GetMediaAsync(url);
+        var config = ConfigManager.Instance.Config;
+        var dub = ProcessArgs.IsSafeToken(config.YtdlpDubLanguage) ? config.YtdlpDubLanguage : null;
+        var (videoSelector, audioSelector) = YouTubeFormatSelector.BuildDownloadSelectors(
+            format == DownloadFormat.MKV, config.YouTubeMaxResolution, config.YtdlpAllowAV1, config.AllowVP9, dub);
+        var video = YouTubeFormatSelector.Select(media.Formats, videoSelector);
+        var audio = YouTubeFormatSelector.Select(media.Formats, audioSelector);
+        if (video?.Protocol == "sabr" || audio?.Protocol == "sabr")
+        {
+            Log.Error("Non-SABR fallback for {VideoId} returned SABR formats", videoId);
+            return false;
+        }
+
+        return await DownloadYouTubeDirectAsync(media, video, audio, outputPath, format, activity, videoId);
     }
 
     private async Task<bool> DownloadYouTubeSabrAsync(string url, string outputPath, bool isMkv,

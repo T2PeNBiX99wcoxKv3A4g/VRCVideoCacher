@@ -404,6 +404,23 @@ public class YouTubeParsingTests
         Assert.Equal("UserOnly", fromResponse.UserSessionId);
     }
 
+    [Fact]
+    public void ParsesGvsPoTokenVideoIdExperimentFlag()
+    {
+        var page = YouTubeWatchPage.Parse(
+            """<html><script>ytcfg.set({"WEB_PLAYER_CONTEXT_CONFIGS":{"WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH":{"serializedExperimentFlags":"foo\u003d1\u0026html5_generate_content_po_token\u003dtrue\u0026bar\u003d0"}}});</script></html>""");
+
+        Assert.True(page.GvsPoTokenBoundToVideoId);
+
+        var disabled = YouTubeWatchPage.Parse(
+            """<html><script>ytcfg.set({"WEB_PLAYER_CONTEXT_CONFIGS":{"W":{"serializedExperimentFlags":"html5_generate_content_po_token\u003dfalse"}}});</script></html>""");
+        Assert.False(disabled.GvsPoTokenBoundToVideoId);
+
+        var missing = YouTubeWatchPage.Parse(
+            """<html><script>ytcfg.set({"VISITOR_DATA":"CgtWaXNpdG9yLTEyMyIs"});</script></html>""");
+        Assert.False(missing.GvsPoTokenBoundToVideoId);
+    }
+
     private static class Dictionaries
     {
         public sealed class NamedJson

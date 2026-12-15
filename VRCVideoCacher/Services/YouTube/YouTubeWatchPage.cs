@@ -14,6 +14,13 @@ public sealed partial class YouTubeWatchPage
     public string? DelegatedSessionId { get; init; }
     /// <summary>Account dataSyncId (delegated||user); required to bind the web GVS PO token when logged in.</summary>
     public string? DataSyncId { get; init; }
+
+    /// <summary>
+    /// The <c>html5_generate_content_po_token</c> experiment binds the GVS PO token to the video ID,
+    /// overriding the session binding (visitorData / dataSyncId). Mirrors yt-dlp's
+    /// <c>_gvs_bind_to_video_id</c> detection.
+    /// </summary>
+    public bool GvsPoTokenBoundToVideoId { get; init; }
     public int? SessionIndex { get; init; }
     public bool LoggedIn { get; init; }
     public int? SignatureTimestamp { get; init; }
@@ -78,6 +85,7 @@ public sealed partial class YouTubeWatchPage
             UserSessionId = userSessionId,
             DelegatedSessionId = delegatedSessionId,
             DataSyncId = dataSyncId,
+            GvsPoTokenBoundToVideoId = HasExperimentFlag(cfg, "html5_generate_content_po_token"),
             SessionIndex = sessionIndex,
             LoggedIn = cfg["LOGGED_IN"]?.Value<bool?>() ?? false,
             SignatureTimestamp = signatureTimestamp,
@@ -144,6 +152,40 @@ public sealed partial class YouTubeWatchPage
     {
         var match = Regex.Match(html, $"\"{Regex.Escape(name)}\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
         return match.Success ? Regex.Unescape(match.Groups[1].Value) : null;
+    }
+
+    private static bool HasExperimentFlag(JObject cfg, string flag)
+    {
+        if (cfg["WEB_PLAYER_CONTEXT_CONFIGS"] is not JObject configs)
+            return false;
+        foreach (var property in configs.Properties())
+        {
+            if (property.Value is not JObject config ||
+                config["serializedExperimentFlags"]?.Value<string>() is not { Length: > 0 } flags)
+                continue;
+            foreach (var pair in flags.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var separator = pair.IndexOf('=');
+                var key = DecodeQueryValue(separator >= 0 ? pair[..separator] : pair);
+                var value = separator >= 0 ? DecodeQueryValue(pair[(separator + 1)..]) : string.Empty;
+                if (key.Equals(flag, StringComparison.Ordinal) && value.Equals("true", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string DecodeQueryValue(string value)
+    {
+        try
+        {
+            return Uri.UnescapeDataString(value.Replace('+', ' '));
+        }
+        catch (UriFormatException)
+        {
+            return value;
+        }
     }
 
     private static string? FindFirstJsUrl(JObject? configs)
