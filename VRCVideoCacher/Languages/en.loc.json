@@ -63,7 +63,7 @@
   "FormatPreferences": "YouTube Format Preferences",
   "ToolSettings": "Tools",
   "JsRuntime": "JavaScript Runtime",
-  "JsRuntimeTooltip": "Runtime used to solve YouTube JavaScript challenges. Bun is the default; other installed runtimes are used as a fallback. Embedded (Jint) runs in-process without an external runtime and may be slower.",
+  "JsRuntimeTooltip": "Runtime used to solve YouTube JavaScript challenges. Node.js is the default; other installed runtimes are used as a fallback. Embedded (Jint) runs in-process without an external runtime and may be slower.",
   "UseYouTubeCookies": "Use YouTube Cookies (requires browser extension)",
   "AutoUpdateUtils": "Auto-update Tools (FFmpeg and Deno)",
   "Uninstall": "Uninstall",

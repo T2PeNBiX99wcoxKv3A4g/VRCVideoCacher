@@ -221,10 +221,10 @@
                             <ComboBox Grid.Column="1" SelectedIndex="{Binding JsRuntimeMode}"
                                       HorizontalAlignment="Stretch"
                                       ToolTip.Tip="{l:Localize JsRuntimeTooltip}">
+                                <ComboBoxItem Content="Node.js" />
                                 <ComboBoxItem Content="Bun" />
                                 <ComboBoxItem Content="Embedded (Jint, slower)" />
                                 <ComboBoxItem Content="Deno" />
-                                <ComboBoxItem Content="Node.js" />
                             </ComboBox>
                         </Grid>
 

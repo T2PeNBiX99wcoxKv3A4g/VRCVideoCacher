@@ -139,8 +139,8 @@ public class ConfigModel
     public bool YtdlpUseCookies = true;
     public bool YtdlpAutoUpdate = true;
 
-    // Preferred JavaScript runtime for YouTube challenge solving: "bun" (default), "deno", or "node".
-    public string JsRuntime = "bun";
+    // Preferred JavaScript runtime for YouTube challenge solving: "node" (default), "bun", "deno", or "jint".
+    public string JsRuntime = "node";
     public string YtdlpDubLanguage = string.Empty;
     public int YouTubeMaxResolution = 1080;
 

@@ -51,7 +51,7 @@ public partial class SettingsViewModel : ViewModelBase
 
     [ObservableProperty] public partial bool YtdlAutoUpdate { get; set; }
 
-    // ComboBox index: 0 = Bun, 1 = Embedded (Jint), 2 = Deno, 3 = Node.js
+    // ComboBox index: 0 = Node.js, 1 = Bun, 2 = Embedded (Jint), 3 = Deno
     [ConfigBindingIgnore]
     [ObservableProperty]
     public partial int JsRuntimeMode { get; set; }
@@ -235,9 +235,9 @@ public partial class SettingsViewModel : ViewModelBase
         YtdlVp9Mode = config.YtdlpAllowVP9 switch { null => 0, true => 1, false => 2 };
         JsRuntimeMode = config.JsRuntime?.Trim().ToLowerInvariant() switch
         {
-            "jint" or "embedded" => 1,
-            "deno" => 2,
-            "node" => 3,
+            "bun" => 1,
+            "jint" or "embedded" => 2,
+            "deno" => 3,
             _ => 0
         };
         PreferSabrStreaming = config.SabrPreferStreaming;
@@ -315,7 +315,7 @@ public partial class SettingsViewModel : ViewModelBase
 
         // Keep in step with LoadFromConfig.
         config.YtdlpAllowVP9 = YtdlVp9Mode switch { 1 => true, 2 => false, _ => null };
-        config.JsRuntime = JsRuntimeMode switch { 1 => "jint", 2 => "deno", 3 => "node", _ => "bun" };
+        config.JsRuntime = JsRuntimeMode switch { 1 => "bun", 2 => "jint", 3 => "deno", _ => "node" };
         config.SabrPreferStreaming = PreferSabrStreaming;
         config.PatchVrChat = PatchVRC;
         config.AutoUpdateVrcVideoCacher = AutoUpdate;

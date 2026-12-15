@@ -63,7 +63,7 @@
   "FormatPreferences": "Настройки форматов YouTube",
   "ToolSettings": "Инструменты",
   "JsRuntime": "Среда выполнения JavaScript",
-  "JsRuntimeTooltip": "Среда выполнения для решения JavaScript-задач YouTube. По умолчанию Bun; при отсутствии используется другая установленная среда. Embedded (Jint) работает внутри процесса без внешней среды и может быть медленнее.",
+  "JsRuntimeTooltip": "Среда выполнения для решения JavaScript-задач YouTube. По умолчанию Node.js; при отсутствии используется другая установленная среда. Embedded (Jint) работает внутри процесса без внешней среды и может быть медленнее.",
   "UseYouTubeCookies": "Использовать Ютуб (YouTube) Cookie (Требуется Расширение Браузера)",
   "AutoUpdateUtils": "Автообновление инструментов (FFmpeg и Deno)",
   "Uninstall": "Деинсталлировать",
