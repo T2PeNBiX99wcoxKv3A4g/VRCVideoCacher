@@ -146,6 +146,8 @@ public sealed class CookieStore : IAsyncDisposable
 
             _snapshot = entries is null ? CookieSnapshot.Empty : new CookieSnapshot(entries.Value);
             Volatile.Write(ref _dirty, migratedFromLegacy ? 1 : 0);
+            if (entries is not null && !migratedFromLegacy)
+                Log.Information("Loaded {Count} cookies from the cookie store {Path}", _snapshot.Cookies.Length, StorePath);
 
             if (migratedFromLegacy && LegacyPlaintextPath is { } migratedLegacy)
             {

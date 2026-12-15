@@ -78,6 +78,7 @@ public partial class MainWindow : Window
         // Delay slightly to let the main window fully render
         await Task.Delay(500);
         Program.InitializeUIBackend();
+        await Program.CookiesReady;
 
         await TryShowCookieSetup();
     }
@@ -90,6 +91,7 @@ public partial class MainWindow : Window
 
     private async Task TryShowCookieSetup()
     {
+        await Program.CookiesReady;
         // Delay slightly to let the main window fully render
         await Task.Delay(500);
 

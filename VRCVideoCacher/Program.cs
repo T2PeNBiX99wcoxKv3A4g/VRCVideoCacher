@@ -48,9 +48,14 @@ internal sealed class Program
     public static event Action? OnCookiesUpdated;
 
     private static CookieStore? _cookies;
+    private static readonly TaskCompletionSource CookiesReadySource =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public static CookieStore Cookies =>
         _cookies ??= new(Path.Join(DataPath, "cookies.dat"), Path.Join(DataPath, "youtube_cookies.txt"));
+
+    /// <summary>Completes once the persisted cookie store has been loaded during backend startup.</summary>
+    public static Task CookiesReady => CookiesReadySource.Task;
 
     [STAThread]
     public static void Main(string[] args)
@@ -167,6 +172,7 @@ internal sealed class Program
             await Try.Run(async () => await InitVrcVideoCacher()).OnFailure(ex =>
             {
                 Logger.Error(ex, "Backend error: {Message}", ex.Message);
+                CookiesReadySource.TrySetResult();
                 return Unit.TaskValue;
             });
         });
@@ -175,6 +181,13 @@ internal sealed class Program
     private static async Task InitVrcVideoCacher()
     {
         Try.Run(() => Console.Title = $"VRCVideoCacher v{Version}");
+
+        // Load the cookie store before the dashboard/window checks cookie status. The dashboard is
+        // constructed before this background backend starts, so notify it once the persisted cookies
+        // are in memory.
+        await Cookies.LoadAsync();
+        NotifyCookiesUpdated();
+        CookiesReadySource.TrySetResult();
 
         OpenVRService.Instance.Start();
 
@@ -206,7 +219,6 @@ internal sealed class Program
         AppDomain.CurrentDomain.ProcessExit += (_, _) => OnAppQuit();
 
         await VvcConfigService.Instance.GetConfig();
-        await Cookies.LoadAsync();
         if (ConfigManager.Instance.Config.YtdlpAutoUpdate && !LaunchArgs.UseGlobalPath)
         {
             var selectedRuntime = JsRuntimeLocator.ConfiguredKind(ConfigManager.Instance.Config.JsRuntime);

@@ -118,7 +118,7 @@ public partial class DashboardViewModel : ViewModelBase
 
     private void OnCookiesUpdated()
     {
-        _ = ValidateCookiesAsync();
+        Dispatcher.UIThread.Post(() => _ = ValidateCookiesAsync());
     }
 
     private void OnApiConfigChanged()
