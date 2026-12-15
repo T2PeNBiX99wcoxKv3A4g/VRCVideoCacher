@@ -74,6 +74,58 @@ public class YouTubeJsRuntimeTests
     }
 
     [Fact]
+    public async Task PreferredRuntimeWinsOverDiscoveryOrderAndFallsBackWhenMissing()
+    {
+        using var folder = new TempFolder();
+        var bundledDeno = await folder.WriteFileAsync(ExeName("deno"), "x");
+        var bin = Path.Combine(folder.Path, "bin");
+        Directory.CreateDirectory(bin);
+        var node = await folder.WriteFileAsync(Path.Join("bin", ExeName("node")), "x");
+        var bun = await folder.WriteFileAsync(Path.Join("bin", ExeName("bun")), "x");
+
+        var withBun = await JsRuntimeLocator.FindAsync(new()
+        {
+            Preferred = JsRuntimeKind.Bun,
+            BundledDenoPath = bundledDeno,
+            PathDirectories = [bin]
+        });
+        Assert.Equal(JsRuntimeKind.Bun, withBun?.Kind);
+        Assert.Equal(bun, withBun?.Path);
+
+        var withNode = await JsRuntimeLocator.FindAsync(new()
+        {
+            Preferred = JsRuntimeKind.Node,
+            BundledDenoPath = bundledDeno,
+            PathDirectories = [bin]
+        });
+        Assert.Equal(JsRuntimeKind.Node, withNode?.Kind);
+        Assert.Equal(node, withNode?.Path);
+
+        var withDeno = await JsRuntimeLocator.FindAsync(new()
+        {
+            Preferred = JsRuntimeKind.Deno,
+            BundledDenoPath = bundledDeno,
+            PathDirectories = [bin]
+        });
+        Assert.Equal(JsRuntimeKind.Deno, withDeno?.Kind);
+        Assert.Equal(bundledDeno, withDeno?.Path);
+
+        var missingPreferred = await JsRuntimeLocator.FindAsync(new()
+        {
+            Preferred = JsRuntimeKind.Bun,
+            BundledDenoPath = bundledDeno,
+            PathDirectories = [Path.Combine(folder.Path, "empty")]
+        });
+        Assert.Equal(JsRuntimeKind.Deno, missingPreferred?.Kind);
+        Assert.Equal(bundledDeno, missingPreferred?.Path);
+
+        Assert.Equal(JsRuntimeKind.Bun, JsRuntimeLocator.ParseKind("bun"));
+        Assert.Equal(JsRuntimeKind.Deno, JsRuntimeLocator.ParseKind(" Deno "));
+        Assert.Equal(JsRuntimeKind.Node, JsRuntimeLocator.ParseKind("node"));
+        Assert.Null(JsRuntimeLocator.ParseKind("unknown"));
+    }
+
+    [Fact]
     public async Task UsesPathEnvironmentWhenNoDirectoriesSupplied()
     {
         using var folder = new TempFolder();

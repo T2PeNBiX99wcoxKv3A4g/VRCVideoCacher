@@ -10,10 +10,13 @@ public sealed record JsRuntimeSearchOptions
     /// <summary>Kind for <see cref="ExplicitPath"/>; inferred from the file name when omitted.</summary>
     public JsRuntimeKind? ExplicitKind { get; init; }
 
+    /// <summary>Preferred runtime, checked before the fallback order.</summary>
+    public JsRuntimeKind? Preferred { get; init; }
+
     /// <summary>Bundled Deno path checked before looking at PATH.</summary>
     public string? BundledDenoPath { get; init; }
 
-    /// <summary>PATH value to search for node/bun. Defaults to the process PATH.</summary>
+    /// <summary>PATH value to search for node/bun/deno. Defaults to the process PATH.</summary>
     public string? PathEnvironment { get; init; }
 
     /// <summary>Explicit PATH directories; overrides <see cref="PathEnvironment"/>.</summary>
@@ -24,11 +27,22 @@ public static class JsRuntimeLocator
 {
     public static JsRuntimeSearchOptions CreateDefault() => new()
     {
+        Preferred = ParseKind(ConfigManager.Instance.Config.JsRuntime),
         BundledDenoPath = YtdlManager.Instance.DenoPath
     };
 
+    /// <summary>Maps the configured runtime name ("bun", "deno", "node") to a kind; unknown = null.</summary>
+    public static JsRuntimeKind? ParseKind(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        "bun" => JsRuntimeKind.Bun,
+        "deno" => JsRuntimeKind.Deno,
+        "node" => JsRuntimeKind.Node,
+        _ => null
+    };
+
     /// <summary>
-    /// Selects the first available runtime: explicit override, bundled Deno, node, then bun.
+    /// Selects the first available runtime: explicit override, preferred runtime, bundled Deno,
+    /// then node and bun on PATH.
     /// </summary>
     public static Task<JsRuntimeInfo?> FindAsync(JsRuntimeSearchOptions? options = null, CancellationToken ct = default)
     {
@@ -42,7 +56,7 @@ public static class JsRuntimeLocator
     {
         var runtime = await FindAsync(options, ct)
                       ?? throw new InvalidOperationException(
-                          "No JavaScript runtime found (checked bundled Deno, node and bun on PATH)");
+                          "No JavaScript runtime found (install Bun, Deno or Node, or set the JavaScript runtime option)");
         return runtime;
     }
 
@@ -55,21 +69,44 @@ public static class JsRuntimeLocator
                 return new(explicitKind, options.ExplicitPath);
         }
 
-        if (!string.IsNullOrWhiteSpace(options.BundledDenoPath) && File.Exists(options.BundledDenoPath))
-            return new(JsRuntimeKind.Deno, options.BundledDenoPath);
-
         var directories = options.PathDirectories
                           ?? (options.PathEnvironment ?? Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
                           .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        foreach (var kind in new[] { JsRuntimeKind.Node, JsRuntimeKind.Bun })
-            foreach (var directory in directories)
-                foreach (var name in ExecutableNames(kind))
-                {
-                    var path = Path.Join(directory, name);
-                    if (File.Exists(path))
-                        return new(kind, path);
-                }
+        if (options.Preferred is { } preferred && FindKind(preferred, options, directories) is { } preferredInfo)
+            return preferredInfo;
+
+        foreach (var kind in new[] { JsRuntimeKind.Deno, JsRuntimeKind.Node, JsRuntimeKind.Bun })
+        {
+            if (kind == options.Preferred)
+                continue;
+            if (FindKind(kind, options, directories) is { } fallback)
+            {
+                if (options.Preferred is { } wanted)
+                    Serilog.Log.Warning(
+                        "Preferred JavaScript runtime {Preferred} was not found; falling back to {Fallback}",
+                        wanted, fallback.Kind);
+                return fallback;
+            }
+        }
+
+        return null;
+    }
+
+    private static JsRuntimeInfo? FindKind(JsRuntimeKind kind, JsRuntimeSearchOptions options,
+        IReadOnlyList<string> directories)
+    {
+        if (kind == JsRuntimeKind.Deno && !string.IsNullOrWhiteSpace(options.BundledDenoPath) &&
+            File.Exists(options.BundledDenoPath))
+            return new(JsRuntimeKind.Deno, options.BundledDenoPath);
+
+        foreach (var directory in directories)
+            foreach (var name in ExecutableNames(kind))
+            {
+                var path = Path.Join(directory, name);
+                if (File.Exists(path))
+                    return new(kind, path);
+            }
 
         return null;
     }

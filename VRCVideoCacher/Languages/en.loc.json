@@ -62,6 +62,8 @@
   "WebServerUrl": "Web Server URL",
   "FormatPreferences": "YouTube Format Preferences",
   "ToolSettings": "yt-dlp & Tools",
+  "JsRuntime": "JavaScript Runtime",
+  "JsRuntimeTooltip": "Runtime used to solve YouTube JavaScript challenges. Bun is the default; other installed runtimes are used as a fallback.",
   "UseYouTubeCookies": "Use YouTube Cookies (requires browser extension)",
   "AutoUpdateUtils": "Auto-update Utils (yt-dlp, FFmpeg, and Deno)",
   "Uninstall": "Uninstall",

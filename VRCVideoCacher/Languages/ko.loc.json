@@ -62,6 +62,8 @@
   "WebServerUrl": "웹 서버 URL",
   "FormatPreferences": "YouTube 형식 기본 설정",
   "ToolSettings": "yt-dlp 및 도구",
+  "JsRuntime": "JavaScript 런타임",
+  "JsRuntimeTooltip": "YouTube JavaScript 챌린지를 해결하는 데 사용하는 런타임입니다. 기본값은 Bun이며, 없으면 설치된 다른 런타임으로 대체합니다.",
   "UseYouTubeCookies": "YouTube 쿠키 사용 (브라우저 확장 필요)",
   "AutoUpdateUtils": "유틸리티 자동 업데이트 (yt-dlp, FFmpeg, Deno)",
   "Uninstall": "제거",

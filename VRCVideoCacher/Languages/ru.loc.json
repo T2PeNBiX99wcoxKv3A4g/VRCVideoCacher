@@ -62,6 +62,8 @@
   "WebServerUrl": "URL-Веб сервера",
   "FormatPreferences": "Настройки форматов YouTube",
   "ToolSettings": "yt-dlp и инструменты",
+  "JsRuntime": "Среда выполнения JavaScript",
+  "JsRuntimeTooltip": "Среда выполнения для решения JavaScript-задач YouTube. По умолчанию Bun; при отсутствии используется другая установленная среда.",
   "UseYouTubeCookies": "Использовать Ютуб (YouTube) Cookie (Требуется Расширение Браузера)",
   "AutoUpdateUtils": "Автообновление утилит (yt-dlp, FFmpeg, and Deno)",
   "Uninstall": "Деинсталлировать",

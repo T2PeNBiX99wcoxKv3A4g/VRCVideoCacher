@@ -62,6 +62,8 @@
   "WebServerUrl": "Web Szerver URL",
   "FormatPreferences": "YouTube formátumbeállítások",
   "ToolSettings": "yt-dlp és eszközök",
+  "JsRuntime": "JavaScript futtatókörnyezet",
+  "JsRuntimeTooltip": "A YouTube JavaScript-kihívásainak megoldására használt futtatókörnyezet. Alapértelmezés: Bun; ha nem található, más telepített futtatókörnyezetre vált.",
   "UseYouTubeCookies": "YouTube Sütik Használata (böngésző kiegészítő szükséges)",
   "AutoUpdateUtils": "Automatikus frissítés segédprogramoknak (yt-dlp, FFmpeg és Deno)",
   "Uninstall": "Eltávolítás",

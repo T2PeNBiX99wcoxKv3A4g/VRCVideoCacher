@@ -62,6 +62,8 @@
   "WebServerUrl": "Web サーバーの URL",
   "FormatPreferences": "YouTube フォーマットの設定",
   "ToolSettings": "yt-dlp とツール",
+  "JsRuntime": "JavaScript ランタイム",
+  "JsRuntimeTooltip": "YouTube の JavaScript チャレンジを解くために使用するランタイムです。既定は Bun で、見つからない場合は他のインストール済みランタイムにフォールバックします。",
   "UseYouTubeCookies": "YouTube の Cookie を使用する (ブラウザーの拡張機能が必要)",
   "AutoUpdateUtils": "ユーティリティを自動更新する (yt-dlp、FFmpeg と Deno)",
   "Uninstall": "アンインストール",

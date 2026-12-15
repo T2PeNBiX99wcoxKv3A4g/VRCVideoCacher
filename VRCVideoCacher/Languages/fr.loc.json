@@ -62,6 +62,8 @@
   "WebServerUrl": "URL du serveur web",
   "FormatPreferences": "Préférences de format YouTube",
   "ToolSettings": "yt-dlp et outils",
+  "JsRuntime": "Runtime JavaScript",
+  "JsRuntimeTooltip": "Runtime utilisé pour résoudre les défis JavaScript de YouTube. Bun par défaut ; bascule sur un autre runtime installé s'il est absent.",
   "UseYouTubeCookies": "Utiliser les cookies YouTube (nécessite une extension de navigateur)",
   "AutoUpdateUtils": "Mettre à jour automatiquement les utilitaires (yt-dlp, FFmpeg et Deno)",
   "Uninstall": "Désinstaller",

@@ -51,6 +51,11 @@ public partial class SettingsViewModel : ViewModelBase
 
     [ObservableProperty] public partial bool YtdlAutoUpdate { get; set; }
 
+    // ComboBox index: 0 = Bun, 1 = Deno, 2 = Node.js
+    [ConfigBindingIgnore]
+    [ObservableProperty]
+    public partial int JsRuntimeMode { get; set; }
+
     [ObservableProperty] public partial string YtdlAdditionalArgs { get; set; } = string.Empty;
 
     [ObservableProperty] public partial string YtdlDubLanguage { get; set; } = string.Empty;
@@ -232,6 +237,7 @@ public partial class SettingsViewModel : ViewModelBase
         // Mappings the generator cannot derive: a combined ComboBox index, renamed fields, and the
         // collections that need view-model wrappers.
         YtdlVp9Mode = config.YtdlpAllowVP9 switch { null => 0, true => 1, false => 2 };
+        JsRuntimeMode = config.JsRuntime?.Trim().ToLowerInvariant() switch { "deno" => 1, "node" => 2, _ => 0 };
         PreferSabrStreaming = config.SabrPreferStreaming;
         PatchVRC = config.PatchVrChat;
         AutoUpdate = config.AutoUpdateVrcVideoCacher;
@@ -284,6 +290,7 @@ public partial class SettingsViewModel : ViewModelBase
     // keeps out of the generated bindings.
     // ReSharper disable UnusedParameterInPartialMethod
     partial void OnYtdlVp9ModeChanged(int value) => SetHasChanges();
+    partial void OnJsRuntimeModeChanged(int value) => SetHasChanges();
     partial void OnPreferSabrStreamingChanged(bool value) => SetHasChanges();
     partial void OnPatchVRCChanged(bool value) => SetHasChanges();
     partial void OnAutoUpdateChanged(bool value) => SetHasChanges();
@@ -306,6 +313,7 @@ public partial class SettingsViewModel : ViewModelBase
 
         // Keep in step with LoadFromConfig.
         config.YtdlpAllowVP9 = YtdlVp9Mode switch { 1 => true, 2 => false, _ => null };
+        config.JsRuntime = JsRuntimeMode switch { 1 => "deno", 2 => "node", _ => "bun" };
         config.SabrPreferStreaming = PreferSabrStreaming;
         config.PatchVrChat = PatchVRC;
         config.AutoUpdateVrcVideoCacher = AutoUpdate;

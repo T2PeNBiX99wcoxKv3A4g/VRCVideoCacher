@@ -138,6 +138,9 @@ public class ConfigModel
     public string YtdlpWebServerUrl = "http://localhost:9696";
     public bool YtdlpUseCookies = true;
     public bool YtdlpAutoUpdate = true;
+
+    // Preferred JavaScript runtime for YouTube challenge solving: "bun" (default), "deno", or "node".
+    public string JsRuntime = "bun";
     public string YtdlpAdditionalArgs = string.Empty;
     public string YtdlpDubLanguage = string.Empty;
     public int YouTubeMaxResolution = 1080;

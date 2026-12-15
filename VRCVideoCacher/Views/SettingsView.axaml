@@ -220,6 +220,19 @@
                                       Content="{l:Localize AutoUpdateUtils}" />
                         </Grid>
 
+                        <Grid ColumnDefinitions="400, *" VerticalAlignment="Center">
+                            <TextBlock Grid.Column="0" Text="{l:Localize JsRuntime}"
+                                       VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextSecondaryBrush}" />
+                            <ComboBox Grid.Column="1" SelectedIndex="{Binding JsRuntimeMode}"
+                                      HorizontalAlignment="Stretch"
+                                      ToolTip.Tip="{l:Localize JsRuntimeTooltip}">
+                                <ComboBoxItem Content="Bun" />
+                                <ComboBoxItem Content="Deno" />
+                                <ComboBoxItem Content="Node.js" />
+                            </ComboBox>
+                        </Grid>
+
                         <StackPanel Spacing="6" IsVisible="{Binding ShowAdvanced}">
                             <TextBlock Text="{l:Localize AdditionalYtdlpArgs}"
                                        Foreground="{StaticResource TextSecondaryBrush}" />
