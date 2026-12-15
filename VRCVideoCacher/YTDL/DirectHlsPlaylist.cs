@@ -3,7 +3,15 @@ using System.Text;
 
 namespace VRCVideoCacher.YTDL;
 
-public sealed record HlsVariant(Uri Uri, long Bandwidth, string? Codecs, int? Height);
+public sealed record HlsVariant(Uri Uri, long Bandwidth, string? Codecs, int? Height, string? AudioGroup = null);
+
+public sealed record HlsAudioRendition(
+    string GroupId,
+    string? Name,
+    string? Language,
+    bool Default,
+    bool AutoSelect,
+    Uri? Uri);
 
 public sealed record HlsByteRange(long Length, long Offset);
 
@@ -18,9 +26,21 @@ public sealed record HlsSegment(
     Uri? MapUri = null,
     HlsByteRange? MapByteRange = null);
 
+public sealed record HlsMediaPlaylist(
+    IReadOnlyList<HlsSegment> Segments,
+    bool IsEndList,
+    string? PlaylistType,
+    int? TargetDuration)
+{
+    public bool IsVod => IsEndList || string.Equals(PlaylistType, "VOD", StringComparison.OrdinalIgnoreCase);
+
+    public bool HasInitMap => Segments.Any(segment => segment.MapUri is not null);
+}
+
 /// <summary>
 /// Parser and selector for HLS (m3u8) playlists. Kept free of HTTP and ffmpeg so the playlist rules
-/// (variant selection, byte ranges, AES-128 key/IV) can be unit tested without a server.
+/// (variant selection, audio renditions, live flags, byte ranges, AES-128 key/IV) can be unit tested
+/// without a server.
 /// </summary>
 public static class DirectHlsPlaylist
 {
@@ -34,6 +54,9 @@ public static class DirectHlsPlaylist
 
     public static bool IsMasterPlaylist(string content) =>
         content.Contains("#EXT-X-STREAM-INF", StringComparison.Ordinal);
+
+    public static bool UsesFragmentedMp4(string content) =>
+        content.Contains("#EXT-X-MAP:", StringComparison.Ordinal);
 
     public static IReadOnlyList<HlsVariant> ParseMasterPlaylist(string content, Uri baseUri)
     {
@@ -57,11 +80,67 @@ public static class DirectHlsPlaylist
             var bandwidth = ParseLong(pending, "BANDWIDTH") ?? ParseLong(pending, "AVERAGE-BANDWIDTH") ?? 0;
             var height = ParseResolutionHeight(pending.GetValueOrDefault("RESOLUTION"));
             var codecs = pending.GetValueOrDefault("CODECS");
-            variants.Add(new(new(baseUri, line.Trim()), bandwidth, codecs, height));
+            var audioGroup = pending.GetValueOrDefault("AUDIO") is { Length: > 0 } group ? group : null;
+            variants.Add(new(new(baseUri, line.Trim()), bandwidth, codecs, height, audioGroup));
             pending = null;
         }
 
         return variants;
+    }
+
+    public static IReadOnlyList<HlsAudioRendition> ParseAudioRenditions(string content, Uri baseUri)
+    {
+        var renditions = new List<HlsAudioRendition>();
+
+        foreach (var rawLine in content.Split('\n'))
+        {
+            var line = rawLine.Trim();
+            if (!line.StartsWith("#EXT-X-MEDIA:", StringComparison.Ordinal)) continue;
+
+            var attrs = ParseAttributes(line["#EXT-X-MEDIA:".Length..]);
+            if (!string.Equals(attrs.GetValueOrDefault("TYPE"), "AUDIO", StringComparison.OrdinalIgnoreCase)) continue;
+            if (attrs.GetValueOrDefault("GROUP-ID") is not { Length: > 0 } groupId) continue;
+
+            var uri = attrs.GetValueOrDefault("URI") is { Length: > 0 } uriValue ? new Uri(baseUri, uriValue) : null;
+            renditions.Add(new(
+                groupId,
+                attrs.GetValueOrDefault("NAME"),
+                attrs.GetValueOrDefault("LANGUAGE"),
+                IsYes(attrs.GetValueOrDefault("DEFAULT")),
+                IsYes(attrs.GetValueOrDefault("AUTOSELECT")),
+                uri));
+        }
+
+        return renditions;
+    }
+
+    public static HlsAudioRendition? SelectAudioRendition(
+        IReadOnlyList<HlsAudioRendition> renditions,
+        string? groupId,
+        string? preferredLanguage = null)
+    {
+        if (renditions.Count == 0) return null;
+
+        var group = string.IsNullOrEmpty(groupId)
+            ? renditions
+            : renditions.Where(r => string.Equals(r.GroupId, groupId, StringComparison.Ordinal)).ToList();
+        if (group.Count == 0) return null;
+
+        var defaults = group.Where(r => r.Default).ToList();
+        if (defaults.Count > 0) return PickAudio(defaults, preferredLanguage);
+
+        var autoSelect = group.Where(r => r.AutoSelect).ToList();
+        if (autoSelect.Count > 0) return PickAudio(autoSelect, preferredLanguage);
+
+        if (!string.IsNullOrWhiteSpace(preferredLanguage))
+        {
+            var languageMatch = group
+                .Where(r => MatchesLanguage(r, preferredLanguage) && r.Uri is not null)
+                .ToList();
+            if (languageMatch.Count > 0) return PickAudio(languageMatch, preferredLanguage);
+        }
+
+        return group.FirstOrDefault(r => r.Uri is not null) ?? group[0];
     }
 
     public static HlsVariant? SelectBestVariant(
@@ -83,7 +162,10 @@ public static class DirectHlsPlaylist
         return heightAllowed.OrderByDescending(v => v.Bandwidth).First();
     }
 
-    public static IReadOnlyList<HlsSegment> ParseMediaPlaylist(string content, Uri baseUri)
+    public static IReadOnlyList<HlsSegment> ParseMediaPlaylist(string content, Uri baseUri) =>
+        ParseMediaPlaylistInfo(content, baseUri).Segments;
+
+    public static HlsMediaPlaylist ParseMediaPlaylistInfo(string content, Uri baseUri)
     {
         var segments = new List<HlsSegment>();
         HlsKey? currentKey = null;
@@ -95,6 +177,9 @@ public static class DirectHlsPlaylist
         long? pendingRangeOffset = null;
         var lastRangeUri = string.Empty;
         long lastRangeEnd = 0;
+        var isEndList = false;
+        string? playlistType = null;
+        int? targetDuration = null;
 
         foreach (var rawLine in content.Split('\n'))
         {
@@ -106,6 +191,26 @@ public static class DirectHlsPlaylist
                 if (long.TryParse(line["#EXT-X-MEDIA-SEQUENCE:".Length..].Trim(), NumberStyles.Integer,
                         CultureInfo.InvariantCulture, out var sequence))
                     mediaSequence = sequence;
+                continue;
+            }
+
+            if (line.StartsWith("#EXT-X-ENDLIST", StringComparison.Ordinal))
+            {
+                isEndList = true;
+                continue;
+            }
+
+            if (line.StartsWith("#EXT-X-PLAYLIST-TYPE:", StringComparison.Ordinal))
+            {
+                playlistType = line["#EXT-X-PLAYLIST-TYPE:".Length..].Trim();
+                continue;
+            }
+
+            if (line.StartsWith("#EXT-X-TARGETDURATION:", StringComparison.Ordinal))
+            {
+                if (int.TryParse(line["#EXT-X-TARGETDURATION:".Length..].Trim(), NumberStyles.Integer,
+                        CultureInfo.InvariantCulture, out var target))
+                    targetDuration = target;
                 continue;
             }
 
@@ -190,8 +295,11 @@ public static class DirectHlsPlaylist
             pendingRangeOffset = null;
         }
 
-        return segments;
+        return new(segments, isEndList, playlistType, targetDuration);
     }
+
+    public static TimeSpan GetLiveRefreshInterval(int? targetDuration) =>
+        TimeSpan.FromSeconds(Math.Clamp(targetDuration ?? 1, 1, 60));
 
     public static bool TryParseIv(string value, out byte[]? iv)
     {
@@ -216,6 +324,29 @@ public static class DirectHlsPlaylist
             result[15 - i] = (byte)(sequence >> (i * 8));
         return result;
     }
+
+    private static HlsAudioRendition PickAudio(List<HlsAudioRendition> candidates, string? preferredLanguage) =>
+        (preferredLanguage is { Length: > 0 } ? candidates.FirstOrDefault(r => MatchesLanguage(r, preferredLanguage)) : null)
+        ?? candidates.FirstOrDefault(r => r.Uri is not null)
+        ?? candidates[0];
+
+    private static bool MatchesLanguage(HlsAudioRendition rendition, string preferred)
+    {
+        var value = preferred.Trim();
+        if (value.Length == 0) return false;
+
+        var language = rendition.Language?.Trim();
+        if (language is { Length: > 0 } &&
+            (language.Equals(value, StringComparison.OrdinalIgnoreCase) ||
+             language.StartsWith(value + "-", StringComparison.OrdinalIgnoreCase) ||
+             value.StartsWith(language + "-", StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        return rendition.Name?.Trim().Equals(value, StringComparison.OrdinalIgnoreCase) == true;
+    }
+
+    private static bool IsYes(string? value) =>
+        string.Equals(value?.Trim(), "YES", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsCodecAllowed(string? codecs, bool allowAv1, bool allowVp9)
     {

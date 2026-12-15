@@ -260,6 +260,7 @@ public class DirectMediaDownloaderTests
                         seg1.ts
                         #EXTINF:1.0,
                         seg2.ts
+                        #EXT-X-ENDLIST
                         """);
                     return;
                 case "/low/seg1.ts":
@@ -318,6 +319,7 @@ public class DirectMediaDownloaderTests
                         #EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000007
                         #EXTINF:1.0,
                         seg.ts
+                        #EXT-X-ENDLIST
                         """);
                     return;
                 case "/key.bin":
