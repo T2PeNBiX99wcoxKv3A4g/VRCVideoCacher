@@ -300,8 +300,8 @@ public static class SabrRestreamService
 
         try
         {
-            await live.EnsureAsync(HlsPlaylist.PlaylistName);
-            return await File.ReadAllTextAsync(Path.Combine(HlsRootPath, parts[0], HlsPlaylist.PlaylistName));
+            live.Touch();
+            return await live.WritePlaylistAsync();
         }
         catch (Exception ex)
         {

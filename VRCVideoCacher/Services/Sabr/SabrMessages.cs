@@ -83,12 +83,15 @@ internal sealed class BufferedRange : IProtoMessage
 internal sealed class MediaCapabilities(bool hdr) : IProtoMessage
 {
     // VideoCodec enum values from the schema; advertise them all as efficient + 10-bit capable.
-    private static readonly int[] VideoCodecs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    private static readonly VideoFormatCapability[] VideoCodecs =
+    [
+        new(1), new(2), new(3), new(4), new(5), new(6), new(7), new(8), new(9), new(10)
+    ];
 
     public void WriteTo(ProtoWriter w)
     {
         foreach (var codec in VideoCodecs)
-            w.Message(1, new VideoFormatCapability(codec));
+            w.Message(1, codec);
         w.Varint(5, hdr ? 3 : 0); // hdr_mode_bitmask: 3 = HDR, 0 = SDR
     }
 

@@ -5,11 +5,14 @@ namespace VRCVideoCacher.Services.YouTube;
 
 internal sealed class YouTubeSolverScripts
 {
+    public const string CorePlaceholder = "//__YT_SOLVER_CORE__";
+
     public required string Lib { get; init; }
     public required string Solver { get; init; }
     public required string Core { get; init; }
     public required string Meriyah { get; init; }
     public required string Astring { get; init; }
+    public required string ComposedSolver { get; init; }
 }
 
 internal static class YouTubeSolverScriptResourceLoader
@@ -21,13 +24,16 @@ internal static class YouTubeSolverScriptResourceLoader
     private static async Task<YouTubeSolverScripts> LoadCoreAsync()
     {
         var assembly = typeof(YouTubeSolverScripts).Assembly;
+        var solver = await ReadResourceAsync(assembly, ".scripts.solver.mjs");
+        var core = await ReadResourceAsync(assembly, ".scripts.yt.solver.core.mjs");
         return new()
         {
             Lib = await ReadResourceAsync(assembly, ".scripts.lib.mjs"),
-            Solver = await ReadResourceAsync(assembly, ".scripts.solver.mjs"),
-            Core = await ReadResourceAsync(assembly, ".scripts.yt.solver.core.mjs"),
+            Solver = solver,
+            Core = core,
             Meriyah = await ReadResourceAsync(assembly, ".scripts.meriyah.mjs"),
-            Astring = await ReadResourceAsync(assembly, ".scripts.astring.mjs")
+            Astring = await ReadResourceAsync(assembly, ".scripts.astring.mjs"),
+            ComposedSolver = solver.Replace(YouTubeSolverScripts.CorePlaceholder, core, StringComparison.Ordinal)
         };
     }
 

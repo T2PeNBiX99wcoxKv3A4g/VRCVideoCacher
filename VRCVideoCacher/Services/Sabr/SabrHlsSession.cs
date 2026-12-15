@@ -57,6 +57,8 @@ internal sealed class SabrHlsSession : ISabrSession
 
     private readonly SemaphoreSlim _fillLock = new(1, 1);
     private readonly ConcurrentDictionary<int, Lazy<Task>> _building = new();
+    private byte[]? _videoInit;
+    private byte[]? _audioInit;
 
     private CancellationTokenSource _fillCts = new();
     private volatile int _videoFillStart;
@@ -263,7 +265,7 @@ internal sealed class SabrHlsSession : ISabrSession
     }
 
     /// <summary>Caches a fragment exactly as YouTube sent it. SABR sequence numbers are 1-based.</summary>
-    private async Task WriteFragmentAsync(SabrSegment segment, byte[] data)
+    private async Task WriteFragmentAsync(SabrSegment segment, ReadOnlyMemory<byte> data)
     {
         var index = segment.IsInit ? -1 : (int)segment.SequenceNumber - 1;
         var path = RawPath(segment.IsVideo, index);
@@ -375,8 +377,8 @@ internal sealed class SabrHlsSession : ISabrSession
         if (!await EnsureFetchedAsync(segment, startMs, firstAudio, lastAudio, allowSeek))
             return; // speculative prebuild and the media isn't here yet; the real request will do it
 
-        var videoInit = await File.ReadAllBytesAsync(RawPath(true, -1));
-        var audioInit = await File.ReadAllBytesAsync(RawPath(false, -1));
+        var videoInit = await ReadInitAsync(true);
+        var audioInit = await ReadInitAsync(false);
         var videoFragment = await File.ReadAllBytesAsync(RawPath(true, segment));
 
         var audioFragments = new List<byte[]>();
@@ -389,6 +391,19 @@ internal sealed class SabrHlsSession : ISabrSession
             Path.Combine(_dir, HlsPlaylist.InitName));
     }
 
+    private async Task<byte[]> ReadInitAsync(bool isVideo)
+    {
+        var cached = isVideo ? _videoInit : _audioInit;
+        if (cached is not null)
+            return cached;
+        var bytes = await File.ReadAllBytesAsync(RawPath(isVideo, -1));
+        if (isVideo)
+            Volatile.Write(ref _videoInit, bytes);
+        else
+            Volatile.Write(ref _audioInit, bytes);
+        return bytes;
+    }
+
     /// <summary>
     /// Makes sure the raw fragments this segment needs are on disk, seeking the fetch if not. Returns
     /// false when a speculative prebuild found the media missing (it never seeks).
@@ -396,12 +411,19 @@ internal sealed class SabrHlsSession : ISabrSession
     private async Task<bool> EnsureFetchedAsync(int segment, long startMs, int firstAudio, int lastAudio,
         bool allowSeek)
     {
+        var videoInitPath = RawPath(true, -1);
+        var audioInitPath = RawPath(false, -1);
+        var videoPath = RawPath(true, segment);
+        var audioPaths = new string[Math.Max(0, lastAudio - firstAudio + 1)];
+        for (var i = firstAudio; i <= lastAudio; i++)
+            audioPaths[i - firstAudio] = RawPath(false, i);
+
         bool Have()
         {
-            if (!File.Exists(RawPath(true, -1)) || !File.Exists(RawPath(false, -1))) return false;
-            if (!File.Exists(RawPath(true, segment))) return false;
-            for (var i = firstAudio; i <= lastAudio; i++)
-                if (!File.Exists(RawPath(false, i)))
+            if (!File.Exists(videoInitPath) || !File.Exists(audioInitPath) || !File.Exists(videoPath))
+                return false;
+            foreach (var path in audioPaths)
+                if (!File.Exists(path))
                     return false;
             return true;
         }

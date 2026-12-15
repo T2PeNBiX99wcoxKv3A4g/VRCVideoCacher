@@ -92,6 +92,11 @@ public static class YouTubeJsonAdapter
         {
             null => JValue.CreateNull(),
             JToken token => token,
+            string text => new JValue(text),
+            bool flag => new JValue(flag),
+            int number => new JValue(number),
+            long number => new JValue(number),
+            double number => new JValue(number),
             _ => JToken.FromObject(value)
         };
 }

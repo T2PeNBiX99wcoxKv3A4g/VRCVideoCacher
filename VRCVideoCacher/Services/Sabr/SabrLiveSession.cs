@@ -51,6 +51,10 @@ internal sealed class SabrLiveSession : ISabrSession
 
     private DateTime _lastAccess = DateTime.UtcNow;
     private Task? _fill;
+    private bool _videoInitTaken;
+    private bool _audioInitTaken;
+    private byte[]? _videoInit;
+    private byte[]? _audioInit;
 
     public TimeSpan IdleFor => DateTime.UtcNow - _lastAccess;
     public bool Ended { get; private set; }
@@ -151,19 +155,23 @@ internal sealed class SabrLiveSession : ISabrSession
     /// Stores a fragment and records it on the timeline. The first fragment of each track carries the
     /// init boxes ahead of the media, so it is split; every later one is media only.
     /// </summary>
-    private async Task WriteFragmentAsync(SabrSegment segment, byte[] data)
+    private async Task WriteFragmentAsync(SabrSegment segment, ReadOnlyMemory<byte> data)
     {
         Interlocked.Increment(ref FragmentsReceived);
         var timeline = segment.IsVideo ? _video : _audio;
-        var initPath = RawPath(segment.IsVideo, null);
         var media = data;
+        var initTaken = segment.IsVideo ? _videoInitTaken : _audioInitTaken;
 
-        if (!File.Exists(initPath))
+        if (!initTaken)
         {
-            var moof = SabrSegmentMuxer.FindMoof(data);
+            var moof = SabrSegmentMuxer.FindMoof(data.Span);
             if (moof > 0)
             {
-                await WriteAtomicAsync(initPath, data[..moof]);
+                await WriteAtomicAsync(RawPath(segment.IsVideo, null), data[..moof]);
+                if (segment.IsVideo)
+                    _videoInitTaken = true;
+                else
+                    _audioInitTaken = true;
                 media = data[moof..];
                 _log.Debug("SABR LIVE {VideoId}: took {Bytes}B of init from the first {Track} fragment",
                     _videoId, moof, segment.IsVideo ? "video" : "audio");
@@ -199,18 +207,17 @@ internal sealed class SabrLiveSession : ISabrSession
         if (cutoff <= 0)
             return;
 
-        foreach (var timeline in new[]
-                 {
-                     _video, _audio
-                 })
+        EvictTimeline(_video, true, cutoff);
+        EvictTimeline(_audio, false, cutoff);
+    }
+
+    private void EvictTimeline(LiveTimeline timeline, bool isVideo, long cutoff)
+    {
+        foreach (var sequence in timeline.EvictBefore(cutoff))
         {
-            var isVideo = ReferenceEquals(timeline, _video);
-            foreach (var sequence in timeline.EvictBefore(cutoff))
-            {
-                TryDeleteFile(RawPath(isVideo, sequence));
-                if (isVideo)
-                    TryDeleteFile(Path.Combine(_dir, HlsPlaylist.LiveSegmentName(sequence)));
-            }
+            TryDeleteFile(RawPath(isVideo, sequence));
+            if (isVideo)
+                TryDeleteFile(Path.Combine(_dir, HlsPlaylist.LiveSegmentName(sequence)));
         }
     }
 
@@ -226,7 +233,7 @@ internal sealed class SabrLiveSession : ISabrSession
         // is regenerated on every request.
         if (fileName == HlsPlaylist.PlaylistName)
         {
-            await WritePlaylistAsync();
+            _ = await WritePlaylistAsync();
             return;
         }
 
@@ -242,7 +249,8 @@ internal sealed class SabrLiveSession : ISabrSession
         await BuildSegmentAsync(sequence);
     }
 
-    private async Task WritePlaylistAsync()
+    /// <summary>Rebuilds and writes the live playlist, returning the same text.</summary>
+    public async Task<string> WritePlaylistAsync()
     {
         // Only advertise what both tracks cover: a segment needs its audio as well as its video, and the
         // two arrive independently.
@@ -255,6 +263,7 @@ internal sealed class SabrLiveSession : ISabrSession
         var playlist = HlsPlaylist.BuildLive(window, _source.TargetDurationSec);
         await WriteAtomicAsync(Path.Combine(_dir, HlsPlaylist.PlaylistName),
             Encoding.UTF8.GetBytes(playlist));
+        return playlist;
     }
 
     /// <summary>
@@ -315,13 +324,17 @@ internal sealed class SabrLiveSession : ISabrSession
                     audio = [single];
             }
 
-            var videoInit = await File.ReadAllBytesAsync(RawPath(true, null));
-            var audioInit = await File.ReadAllBytesAsync(RawPath(false, null));
+            var videoInit = await ReadInitAsync(true);
+            var audioInit = await ReadInitAsync(false);
             var videoFragment = await File.ReadAllBytesAsync(RawPath(true, sequence));
 
             var audioFragments = new List<byte[]>();
-            foreach (var audioPath in audio.Select(f => RawPath(false, f.Sequence)).Where(File.Exists))
-                audioFragments.Add(await File.ReadAllBytesAsync(audioPath));
+            foreach (var fragmentAudio in audio)
+            {
+                var audioPath = RawPath(false, fragmentAudio.Sequence);
+                if (File.Exists(audioPath))
+                    audioFragments.Add(await File.ReadAllBytesAsync(audioPath));
+            }
 
             if (audioFragments.Count == 0)
                 return;
@@ -347,11 +360,24 @@ internal sealed class SabrLiveSession : ISabrSession
         return long.TryParse(fileName[4..^4], out sequence);
     }
 
+    private async Task<byte[]> ReadInitAsync(bool isVideo)
+    {
+        var cached = isVideo ? _videoInit : _audioInit;
+        if (cached is not null)
+            return cached;
+        var bytes = await File.ReadAllBytesAsync(RawPath(isVideo, null));
+        if (isVideo)
+            Volatile.Write(ref _videoInit, bytes);
+        else
+            Volatile.Write(ref _audioInit, bytes);
+        return bytes;
+    }
+
     private string RawPath(bool isVideo, long? sequence) =>
         Path.Combine(_dir, isVideo ? RawVideoDir : RawAudioDir,
             sequence is null ? "init.bin" : $"{sequence}.bin");
 
-    private static async Task WriteAtomicAsync(string path, byte[] data)
+    private static async Task WriteAtomicAsync(string path, ReadOnlyMemory<byte> data)
     {
         var temp = path + ".part";
         await File.WriteAllBytesAsync(temp, data);

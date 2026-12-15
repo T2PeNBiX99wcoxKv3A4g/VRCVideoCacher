@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 
 namespace VRCVideoCacher.Services.Sabr;
@@ -30,31 +31,33 @@ internal readonly record struct UmpPart(int PartId, byte[] Payload);
 /// </summary>
 internal static class UmpReader
 {
+    private const int BufferSize = 64 * 1024;
+
     public static async IAsyncEnumerable<UmpPart> ReadPartsAsync(
         Stream stream, [EnumeratorCancellation] CancellationToken ct)
     {
-        // The varint is read a byte at a time, so an unbuffered network stream would be a syscall per byte.
-        await using var buffered = new BufferedStream(stream, 64 * 1024);
+        await using var owned = stream;
+        await using var reader = new BufferedReader(owned, BufferSize);
         while (true)
         {
-            var partId = await ReadVarintAsync(buffered, ct);
+            var partId = await ReadVarintAsync(reader, ct);
             if (partId < 0)
                 yield break; // clean end of response
 
-            var size = await ReadVarintAsync(buffered, ct);
+            var size = await ReadVarintAsync(reader, ct);
             if (size < 0)
                 throw new EndOfStreamException("UMP stream ended while reading a part size");
 
             var payload = new byte[size];
-            await buffered.ReadExactlyAsync(payload, ct);
+            await reader.ReadExactlyAsync(payload, ct);
             yield return new((int)partId, payload);
         }
     }
 
     /// <summary>Returns -1 at end of stream, which is the only legal place for the stream to end.</summary>
-    private static async ValueTask<long> ReadVarintAsync(Stream stream, CancellationToken ct)
+    private static async ValueTask<long> ReadVarintAsync(BufferedReader reader, CancellationToken ct)
     {
-        var first = await ReadByteAsync(stream, ct);
+        var first = await reader.ReadByteAsync(ct);
         if (first < 0)
             return -1;
 
@@ -71,7 +74,7 @@ internal static class UmpReader
 
         for (var i = 1; i < size; i++)
         {
-            var next = await ReadByteAsync(stream, ct);
+            var next = await reader.ReadByteAsync(ct);
             if (next < 0)
                 return -1;
             result |= (long)next << shift;
@@ -84,30 +87,85 @@ internal static class UmpReader
     private static int VarintSize(byte first) =>
         first < 128 ? 1 : first < 192 ? 2 : first < 224 ? 3 : first < 240 ? 4 : 5;
 
-    private static async ValueTask<int> ReadByteAsync(Stream stream, CancellationToken ct)
-    {
-        var buffer = new byte[1];
-        var read = await stream.ReadAsync(buffer.AsMemory(0, 1), ct);
-        return read == 0 ? -1 : buffer[0];
-    }
-
     /// <summary>
     /// MEDIA and MEDIA_END payloads are prefixed with a plain protobuf varint header_id that
     /// correlates them with the MEDIA_HEADER that described the segment.
     /// </summary>
     public static (uint HeaderId, ReadOnlyMemory<byte> Data) SplitMediaPayload(byte[] payload)
     {
-        var reader = new ProtoReader(payload);
-        var headerId = (uint)reader.ReadVarint();
-        var consumed = MediaVarintLength(payload);
-        return (headerId, payload.AsMemory(consumed));
+        ulong headerId = 0;
+        var shift = 0;
+        var index = 0;
+        while (true)
+        {
+            if (index >= payload.Length)
+                throw new InvalidDataException("Truncated protobuf varint");
+            var b = payload[index++];
+            headerId |= (ulong)(b & 0x7F) << shift;
+            if ((b & 0x80) == 0)
+                break;
+            shift += 7;
+            if (shift > 63)
+                throw new InvalidDataException("Protobuf varint too long");
+        }
+
+        return ((uint)headerId, payload.AsMemory(index));
     }
 
-    private static int MediaVarintLength(byte[] payload)
+    private sealed class BufferedReader(Stream stream, int capacity) : IAsyncDisposable
     {
-        var length = 0;
-        while (length < payload.Length && (payload[length] & 0x80) != 0)
-            length++;
-        return length + 1;
+        private readonly byte[] _buffer = ArrayPool<byte>.Shared.Rent(capacity);
+        private int _position;
+        private int _length;
+
+        public async ValueTask<int> ReadByteAsync(CancellationToken ct)
+        {
+            if (_position >= _length)
+            {
+                _length = await stream.ReadAsync(_buffer.AsMemory(0, _buffer.Length), ct);
+                _position = 0;
+                if (_length == 0)
+                    return -1;
+            }
+
+            return _buffer[_position++];
+        }
+
+        public async ValueTask ReadExactlyAsync(Memory<byte> destination, CancellationToken ct)
+        {
+            var offset = 0;
+            while (offset < destination.Length)
+            {
+                var available = _length - _position;
+                if (available > 0)
+                {
+                    var take = Math.Min(available, destination.Length - offset);
+                    _buffer.AsMemory(_position, take).CopyTo(destination[offset..]);
+                    _position += take;
+                    offset += take;
+                    continue;
+                }
+
+                if (destination.Length - offset >= _buffer.Length)
+                {
+                    var read = await stream.ReadAsync(destination[offset..], ct);
+                    if (read == 0)
+                        throw new EndOfStreamException("UMP stream ended inside a part payload");
+                    offset += read;
+                    continue;
+                }
+
+                _length = await stream.ReadAsync(_buffer.AsMemory(0, _buffer.Length), ct);
+                _position = 0;
+                if (_length == 0)
+                    throw new EndOfStreamException("UMP stream ended inside a part payload");
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            ArrayPool<byte>.Shared.Return(_buffer);
+            return ValueTask.CompletedTask;
+        }
     }
 }

@@ -8,14 +8,25 @@ public static partial class YouTubeHlsParser
         string? poToken = null)
     {
         var formats = new List<YouTubeFormat>();
-        var lines = content.Split('\n').Select(line => line.Trim()).ToArray();
+        var lines = content.Split('\n');
         for (var i = 0; i < lines.Length; i++)
         {
-            if (!lines[i].StartsWith("#EXT-X-STREAM-INF:", StringComparison.OrdinalIgnoreCase))
+            var line = lines[i].Trim();
+            if (!line.StartsWith("#EXT-X-STREAM-INF:", StringComparison.OrdinalIgnoreCase))
                 continue;
-            var attributes = ParseAttributes(lines[i]["#EXT-X-STREAM-INF:".Length..]);
-            var variantLine = lines.Skip(i + 1)
-                .FirstOrDefault(line => line.Length > 0 && !line.StartsWith('#'));
+            var attributes = ParseAttributes(line["#EXT-X-STREAM-INF:".Length..]);
+            string? variantLine = null;
+            for (var j = i + 1; j < lines.Length; j++)
+            {
+                var candidate = lines[j].Trim();
+                if (candidate.Length == 0)
+                    continue;
+                if (candidate.StartsWith('#'))
+                    continue;
+                variantLine = candidate;
+                break;
+            }
+
             if (variantLine is null)
                 continue;
 

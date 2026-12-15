@@ -54,7 +54,7 @@ internal sealed class SabrSegmentMuxer(string ffmpegPath, ILogger log)
         {
             // Init + fragments is a complete stream on its own — that is exactly how a standard writer
             // produces a playable file.
-            await WriteConcatenatedAsync(videoInput, videoInit, [videoFragment], ct);
+            await WriteConcatenatedAsync(videoInput, videoInit, videoFragment, ct);
             await WriteConcatenatedAsync(audioInput, audioInit, audioFragments, ct);
 
             var start = (startMs / 1000.0).ToString("F3", CultureInfo.InvariantCulture);
@@ -105,10 +105,10 @@ internal sealed class SabrSegmentMuxer(string ffmpegPath, ILogger log)
             if (mediaStart <= 0)
                 throw new SabrException("ffmpeg produced no fragment for the segment");
 
-            var init = muxed[..mediaStart];
-            var media = muxed[mediaStart..];
+            var init = muxed.AsMemory(0, mediaStart);
+            var media = muxed.AsMemory(mediaStart);
 
-            StampFragmentIdentity(media, init, startMs, sequenceNumber);
+            StampFragmentIdentity(media.Span, init.Span, startMs, sequenceNumber);
 
             if (!File.Exists(initPath))
                 await WriteAtomicAsync(initPath, init, ct);
@@ -149,10 +149,20 @@ internal sealed class SabrSegmentMuxer(string ffmpegPath, ILogger log)
             $"-map 0:v:0 -map 1:a:0 -c copy {formatArgs} \"{outputPath}\"", ct);
     }
 
+    private static async Task WriteConcatenatedAsync(string path, byte[] init, byte[] fragment,
+        CancellationToken ct)
+    {
+        await using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None,
+            bufferSize: 81920, FileOptions.Asynchronous);
+        await stream.WriteAsync(init, ct);
+        await stream.WriteAsync(fragment, ct);
+    }
+
     private static async Task WriteConcatenatedAsync(string path, byte[] init, IReadOnlyList<byte[]> fragments,
         CancellationToken ct)
     {
-        await using var stream = File.Create(path);
+        await using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None,
+            bufferSize: 81920, FileOptions.Asynchronous);
         await stream.WriteAsync(init, ct);
         foreach (var fragment in fragments)
             await stream.WriteAsync(fragment, ct);
@@ -166,7 +176,7 @@ internal sealed class SabrSegmentMuxer(string ffmpegPath, ILogger log)
     private static bool IsWebmInit(byte[] init) =>
         init.Length >= 4 && init[0] == 0x1A && init[1] == 0x45 && init[2] == 0xDF && init[3] == 0xA3;
 
-    private static async Task WriteAtomicAsync(string path, byte[] data, CancellationToken ct)
+    private static async Task WriteAtomicAsync(string path, ReadOnlyMemory<byte> data, CancellationToken ct)
     {
         // Write-then-move, so a request never reads a half-written file.
         var temp = path + ".part";

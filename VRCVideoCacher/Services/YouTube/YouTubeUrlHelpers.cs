@@ -29,11 +29,31 @@ public static partial class YouTubeUrlHelpers
         var question = url.IndexOf('?');
         if (question < 0)
             return null;
-        var query = url[(question + 1)..];
-        var hash = query.IndexOf('#');
-        if (hash >= 0)
-            query = query[..hash];
-        return ParseQuery(query).GetValueOrDefault(name);
+        var end = url.IndexOf('#', question + 1);
+        if (end < 0)
+            end = url.Length;
+
+        string? result = null;
+        var position = question + 1;
+        while (position < end)
+        {
+            var ampersand = url.IndexOf('&', position, end - position);
+            var partEnd = ampersand < 0 ? end : ampersand;
+            if (partEnd > position)
+            {
+                var separator = url.IndexOf('=', position, partEnd - position);
+                var keyEnd = separator < 0 ? partEnd : separator;
+                var key = Decode(url[position..keyEnd]);
+                if (key.Length > 0 && string.Equals(key, name, StringComparison.Ordinal))
+                    result = separator < 0 ? string.Empty : Decode(url[(separator + 1)..partEnd]);
+            }
+
+            if (ampersand < 0)
+                break;
+            position = ampersand + 1;
+        }
+
+        return result;
     }
 
     public static string SetQueryValue(string url, string name, string? value)
