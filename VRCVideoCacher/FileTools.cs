@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.Versioning;
@@ -230,23 +231,39 @@ public partial class FileTools
             !Directory.Exists(Path.GetDirectoryName(ytdlPath)))
             return false;
 
+        var markerPath = MarkerPath(backupPath);
         if (File.Exists(ytdlPath))
         {
             var hash = Program.ComputeBinaryContentHash(File.ReadAllBytes(ytdlPath));
-            if (hash == Program.GetYtdlpHash(useLinuxStub))
+            var isStub = hash == Program.GetYtdlpHash(useLinuxStub) ||
+                         hash == ReadMarkerHash(markerPath) ||
+                         IsOurStub(ytdlPath);
+            if (isStub)
             {
-                Log.Information("YT-DLP is already patched.");
-                return true;
-            }
+                if (!File.Exists(backupPath))
+                {
+                    Log.Information("YT-DLP is already patched.");
+                    return true;
+                }
 
-            if (File.Exists(backupPath))
+                // A previous run was killed before it could restore the game's yt-dlp. Restore it
+                // first, then back it up again instead of treating the stale stub as the original.
+                Log.Information("Recovering YT-DLP from a previous interrupted patch.");
+                RestoreYtdl(ytdlPath, backupPath);
+            }
+            else if (File.Exists(backupPath))
             {
+                // The game replaced yt-dlp while we were not running; the old backup is stale.
                 File.SetAttributes(backupPath, FileAttributes.Normal);
                 File.Delete(backupPath);
+                DeleteMarker(markerPath);
             }
 
-            File.Move(ytdlPath, backupPath);
-            Log.Information("Backed up YT-DLP.");
+            if (File.Exists(ytdlPath))
+            {
+                File.Move(ytdlPath, backupPath);
+                Log.Information("Backed up YT-DLP.");
+            }
         }
 
         using var stream = Program.GetYtDlpStub(useLinuxStub);
@@ -257,6 +274,7 @@ public partial class FileTools
         attr |= FileAttributes.ReadOnly;
         File.SetAttributes(ytdlPath, attr);
         MarkFileExecutable(ytdlPath);
+        File.WriteAllText(markerPath, Program.GetYtdlpHash(useLinuxStub));
         Log.Information("Patched YT-DLP.");
         return true;
     }
@@ -279,6 +297,54 @@ public partial class FileTools
         var attr = File.GetAttributes(ytdlPath);
         attr &= ~FileAttributes.ReadOnly;
         File.SetAttributes(ytdlPath, attr);
+        DeleteMarker(MarkerPath(backupPath));
         Log.Information("Restored YT-DLP.");
+    }
+
+    private static string MarkerPath(string backupPath) => $"{backupPath}.vvc";
+
+    private static string? ReadMarkerHash(string markerPath)
+    {
+        if (!File.Exists(markerPath))
+            return null;
+        try
+        {
+            return File.ReadAllText(markerPath).Trim();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static void DeleteMarker(string markerPath)
+    {
+        try
+        {
+            File.Delete(markerPath);
+        }
+        catch (FileNotFoundException)
+        {
+            // Already gone.
+        }
+    }
+
+    /// <summary>
+    /// Identifies our own stub even after an app update changed its hash. The published stub carries
+    /// <c>ProductName=yt-dlp-stub</c>; the marker covers platforms where that metadata is unavailable.
+    /// </summary>
+    private static bool IsOurStub(string path)
+    {
+        try
+        {
+            var info = FileVersionInfo.GetVersionInfo(path);
+            return string.Equals(info.ProductName, "yt-dlp-stub", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(info.CompanyName, "yt-dlp-stub", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(info.OriginalFilename, "yt-dlp-stub.dll", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
     }
 }
