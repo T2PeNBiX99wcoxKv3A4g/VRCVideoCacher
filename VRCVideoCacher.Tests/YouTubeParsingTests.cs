@@ -387,6 +387,23 @@ public class YouTubeParsingTests
         Assert.Equal("Initial", page.InitialPlayerResponse?["videoDetails"]?["title"]?.Value<string>());
     }
 
+    [Fact]
+    public void ParsesAuthenticatedWatchPageDataSyncId()
+    {
+        var page = YouTubeWatchPage.Parse(
+            """<html><script>ytcfg.set({"LOGGED_IN":true,"DATASYNC_ID":"Delegated123||User456"});</script></html>""");
+
+        Assert.True(page.LoggedIn);
+        Assert.Equal("Delegated123||User456", page.DataSyncId);
+        Assert.Equal("Delegated123", page.DelegatedSessionId);
+        Assert.Equal("User456", page.UserSessionId);
+
+        var fromResponse = YouTubeWatchPage.Parse(
+            """<html><script>var ytInitialPlayerResponse = {"responseContext":{"mainAppWebResponseContext":{"datasyncId":"UserOnly||"}}};</script></html>""");
+        Assert.Equal("UserOnly||", fromResponse.DataSyncId);
+        Assert.Equal("UserOnly", fromResponse.UserSessionId);
+    }
+
     private static class Dictionaries
     {
         public sealed class NamedJson

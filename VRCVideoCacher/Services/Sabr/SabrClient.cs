@@ -124,6 +124,7 @@ internal sealed class SabrClient(
     private byte[]? _playbackCookie;
     private long _playerTimeMs;
     private int _reloads;
+    private bool _attestationRejected;
 
     // Server-pushed contexts (VOD ads). We must echo the ones marked for sending back on each request,
     // and honour the backoff the server sets, or it never serves the real content.
@@ -261,6 +262,7 @@ internal sealed class SabrClient(
                 emptyResponses = 0;
                 adWaits = 0;
                 lastActivity = DateTime.UtcNow;
+                _attestationRejected = false;
             }
             else if (_isLive && !HasSendableAdContext())
             {
@@ -297,7 +299,8 @@ internal sealed class SabrClient(
             }
             else if (++emptyResponses >= MaxEmptyResponses)
                 throw new SabrException(
-                    $"SABR stream stalled: {MaxEmptyResponses} consecutive responses carried no new media " +
+                    $"SABR stream stalled{(_attestationRejected ? " after YouTube rejected our PO token (attestation required)" : string.Empty)}: " +
+                    $"{MaxEmptyResponses} consecutive responses carried no new media " +
                     $"(player time {_playerTimeMs}ms of {DurationMs}ms)");
 
             AdvancePlayerTime();
@@ -439,7 +442,10 @@ internal sealed class SabrClient(
                     // means the token the bgutil provider minted was rejected or has expired — not that one
                     // was missing. Recover like a reload, but with a freshly minted token.
                     if (SabrResponse.DecodeProtectionStatus(part.Payload) == 3)
+                    {
                         attestationRequired = true;
+                        _attestationRejected = true;
+                    }
                     break;
 
                 case UmpPartId.SabrError:

@@ -195,6 +195,11 @@ public sealed class YouTubeClient(
             page = await TryFetchWatchPageAsync(watchUri, cookieHeader, ct);
 
         var visitorData = page?.VisitorData ?? ExtractVisitorData(page?.InitialPlayerResponse);
+        // Logged-in web sessions bind the GVS PO token to the account dataSyncId, not visitorData;
+        // a visitor-bound token is rejected with ATTESTATION_REQUIRED once cookies are in use.
+        var contentBinding = page is { LoggedIn: true, DataSyncId: { Length: > 0 } dataSyncId }
+            ? dataSyncId
+            : visitorData;
         var clientVersion = profile.UsePageClientVersion && page?.ClientVersion is { Length: > 0 } pageVersion
             ? pageVersion
             : profile.ClientVersion;
@@ -207,7 +212,8 @@ public sealed class YouTubeClient(
         if (effectiveProfile.UsePot && _pot is not null && !string.IsNullOrEmpty(visitorData))
         {
             potResult = await _pot.GetPoTokenAsync(
-                new(visitorData, videoId, effectiveProfile.ClientName, effectiveProfile.ClientVersion, visitorData), ct);
+                new(contentBinding ?? videoId, videoId, effectiveProfile.ClientName,
+                    effectiveProfile.ClientVersion, visitorData), ct);
         }
 
         var playerResponse = page?.InitialPlayerResponse is not null
@@ -244,7 +250,7 @@ public sealed class YouTubeClient(
             if (poToken is null && profile.UsePot && _pot is not null)
             {
                 potResult = await _pot.GetPoTokenAsync(
-                    new(visitorData ?? videoId, videoId, effectiveProfile.ClientName,
+                    new(contentBinding ?? videoId, videoId, effectiveProfile.ClientName,
                         effectiveProfile.ClientVersion, visitorData), ct);
                 poToken = potResult?.PoToken;
             }

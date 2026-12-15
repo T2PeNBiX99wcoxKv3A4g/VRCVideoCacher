@@ -54,7 +54,7 @@ public static class SabrRestreamService
 
     /// <summary>
     /// What each live session was started for, so a session that ends WITHOUT having produced the cache
-    /// file can fall back to a normal download. See <see cref="EnsureCachedAsync"/>.
+    /// file can fall back to a normal download. See <see cref="EnsureCached"/>.
     /// </summary>
     private static readonly ConcurrentDictionary<string, VideoInfo> SessionVideos = new();
 
@@ -206,13 +206,13 @@ public static class SabrRestreamService
                 ToolManager.Instance.FfmpegPath, Log);
         }
 
-        var session = await SabrHlsSession.StartAsync(videoId, videoInfo.VideoUrl, maxHeight, HlsRootPath,
-            ToolManager.Instance.FfmpegPath, Log, source);
-
-        if (CacheConverges)
-            session.OnFullyFetched = WriteCacheFileAsync;
-
-        return session;
+        var cacheConverges = CacheConverges;
+        return await SabrHlsSession.StartAsync(videoId, videoInfo.VideoUrl, maxHeight, HlsRootPath,
+            ToolManager.Instance.FfmpegPath, Log, source,
+            cacheConverges ? WriteCacheFileAsync : null,
+            cacheConverges
+                ? (session, ex) => EnsureCached(videoInfo, $"SABR fetch failed: {ex.Message}")
+                : null);
     }
 
     /// <summary>
@@ -250,6 +250,8 @@ public static class SabrRestreamService
         catch (Exception ex)
         {
             Log.Error(ex, "Failed to write the cache file for {VideoId}", videoId);
+            if (SessionVideos.TryGetValue(videoId, out var videoInfo))
+                EnsureCached(videoInfo, "writing the cache file from streamed fragments failed");
         }
     }
 
@@ -319,7 +321,7 @@ public static class SabrRestreamService
     /// fall back to a normal download — a second fetch, but only in the case where we genuinely can't
     /// avoid it.
     /// </summary>
-    private static void EnsureCached(VideoInfo videoInfo)
+    internal static void EnsureCached(VideoInfo videoInfo, string reason)
     {
         if (!CacheConverges)
             return; // APIController already queued the download
@@ -328,8 +330,8 @@ public static class SabrRestreamService
         if (File.Exists(Path.Join(CacheManager.Instance.CachePath, fileName)))
             return; // the session produced it from the streamed fragments
 
-        Log.Information("SABR session for {VideoId} ended without a complete copy (seeking leaves gaps); " +
-                        "queueing a normal download so it still gets cached", videoInfo.VideoId);
+        Log.Information("SABR session for {VideoId} has no complete cached copy ({Reason}); " +
+                        "queueing a normal download so it still gets cached", videoInfo.VideoId, reason);
         VideoDownloader.Instance.QueueDownload(videoInfo);
     }
 
@@ -372,7 +374,7 @@ public static class SabrRestreamService
                 // A live broadcast is never cached and has no "complete copy" to fall back to — queueing
                 // a download for one would hand the single serial download worker a job that never ends.
                 if (SessionVideos.TryRemove(id, out var videoInfo) && session is not SabrLiveSession)
-                    EnsureCached(videoInfo);
+                    EnsureCached(videoInfo, "session ended before the whole video was fetched");
 
                 session.TryDispose();
             }

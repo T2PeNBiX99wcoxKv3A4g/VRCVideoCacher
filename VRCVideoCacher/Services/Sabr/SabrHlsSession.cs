@@ -80,6 +80,7 @@ internal sealed class SabrHlsSession : ISabrSession
     // on it — and not to restart it more often than the cooldown.
     private long _lastFillFailureTicks;
     private int _fillFailures;
+    private int _fillFailureNotified;
 
     public string VideoId => _videoId;
     public TimeSpan IdleFor => DateTime.UtcNow - _lastAccess;
@@ -93,6 +94,9 @@ internal sealed class SabrHlsSession : ISabrSession
     /// the cached copy instead of downloading the whole thing a second time.
     /// </summary>
     public Func<SabrHlsSession, Task>? OnFullyFetched;
+
+    /// <summary>Raised once when the initial/foreground SABR fetch dies, so the caller can fall back to a normal download.</summary>
+    public Action<SabrHlsSession, Exception>? OnFillFailed;
 
     public void Touch() => _lastAccess = DateTime.UtcNow;
 
@@ -111,7 +115,9 @@ internal sealed class SabrHlsSession : ISabrSession
     }
 
     public static async Task<SabrHlsSession> StartAsync(string videoId, string videoUrl, int maxHeight,
-        string rootDir, string ffmpegPath, ILogger log, SabrSource? preExtracted = null)
+        string rootDir, string ffmpegPath, ILogger log, SabrSource? preExtracted = null,
+        Func<SabrHlsSession, Task>? onFullyFetched = null,
+        Action<SabrHlsSession, Exception>? onFillFailed = null)
     {
         var dir = Path.Combine(rootDir, videoId);
         if (Directory.Exists(dir))
@@ -133,7 +139,11 @@ internal sealed class SabrHlsSession : ISabrSession
         var (videoIndex, audioIndex) = await ProbeIndexesAsync(source, Extract, log);
 
         var session = new SabrHlsSession(videoId, dir, videoIndex, audioIndex, source, Extract,
-            new(ffmpegPath, log), log);
+            new(ffmpegPath, log), log)
+        {
+            OnFullyFetched = onFullyFetched,
+            OnFillFailed = onFillFailed
+        };
 
         await File.WriteAllTextAsync(Path.Combine(dir, HlsPlaylist.PlaylistName), HlsPlaylist.Build(videoIndex));
         log.Information("SABR HLS ready for {VideoId} in {Elapsed:0.0}s: {Count} segments, {Duration:0.0}s",
@@ -223,6 +233,7 @@ internal sealed class SabrHlsSession : ISabrSession
                         _log.Warning("SABR {VideoId}: fill from {Start:0.0}s failed again: {Reason}",
                             _videoId, fromMs / 1000.0, ex.Message);
 
+                    NotifyFillFailed(ex);
                     return Unit.TaskValue;
                 }).OnFinally(() =>
                 {
@@ -238,6 +249,17 @@ internal sealed class SabrHlsSession : ISabrSession
             _fillLock.Release();
             return Unit.TaskValue;
         }).GetOrThrow();
+    }
+
+    private void NotifyFillFailed(Exception ex)
+    {
+        if (Interlocked.Exchange(ref _fillFailureNotified, 1) != 0)
+            return;
+        if (OnFillFailed is not { } onFillFailed)
+            return;
+
+        Try.Run(() => onFillFailed(this, ex)).OnFailure(callbackEx =>
+            _log.Warning(callbackEx, "SABR {VideoId}: fallback handler failed", _videoId));
     }
 
     /// <summary>Caches a fragment exactly as YouTube sent it. SABR sequence numbers are 1-based.</summary>

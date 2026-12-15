@@ -12,6 +12,8 @@ public sealed partial class YouTubeWatchPage
     public string? PlayerUrl { get; init; }
     public string? UserSessionId { get; init; }
     public string? DelegatedSessionId { get; init; }
+    /// <summary>Account dataSyncId (delegated||user); required to bind the web GVS PO token when logged in.</summary>
+    public string? DataSyncId { get; init; }
     public int? SessionIndex { get; init; }
     public bool LoggedIn { get; init; }
     public int? SignatureTimestamp { get; init; }
@@ -75,6 +77,7 @@ public sealed partial class YouTubeWatchPage
             PlayerUrl = playerUrl,
             UserSessionId = userSessionId,
             DelegatedSessionId = delegatedSessionId,
+            DataSyncId = dataSyncId,
             SessionIndex = sessionIndex,
             LoggedIn = cfg["LOGGED_IN"]?.Value<bool?>() ?? false,
             SignatureTimestamp = signatureTimestamp,

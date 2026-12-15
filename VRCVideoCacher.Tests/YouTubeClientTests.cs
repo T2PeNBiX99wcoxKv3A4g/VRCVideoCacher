@@ -136,6 +136,36 @@ public class YouTubeClientTests
     }
 
     [Fact]
+    public async Task AuthenticatedWebPoTokenIsBoundToDataSyncId()
+    {
+        const string dataSyncId = "DelegatedSession123||UserSession456";
+        const string watchPage = """
+            <html><head><script>
+            ytcfg.set({"INNERTUBE_API_KEY":"TEST_API_KEY","INNERTUBE_CLIENT_VERSION":"2.20260101.00.00","VISITOR_DATA":"CgtWaXNpdG9yLTEyMyIs","LOGGED_IN":true,"DATASYNC_ID":"DelegatedSession123||UserSession456"});
+            </script></head><body></body></html>
+            """;
+        var handler = new FakeHttpHandler((request, _, _) =>
+        {
+            var url = request.RequestUri!.ToString();
+            if (request.Method == HttpMethod.Get && url.Contains("/watch?v="))
+                return Task.FromResult(FakeHttpHandler.Html(watchPage));
+            if (request.Method == HttpMethod.Post && url.Contains("/youtubei/v1/player"))
+                return Task.FromResult(FakeHttpHandler.Json(YouTubeTestFixtures.PlayerResponseJson));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+        var pot = new FakePotProvider();
+        var client = new YouTubeClient(new HttpClient(handler), new FakeCookieProvider(), pot);
+
+        var media = await client.GetMediaAsync(YouTubeTestFixtures.VideoId);
+
+        Assert.Equal("POT123", media.PoToken);
+        var request = Assert.Single(pot.Requests);
+        Assert.Equal(dataSyncId, request.ContentBinding);
+        Assert.Equal(YouTubeTestFixtures.VisitorData, request.VisitorData);
+        Assert.Equal("WEB", request.ClientName);
+    }
+
+    [Fact]
     public async Task TvDowngradedProfileSendsCookieAuthAndSignatureTimestamp()
     {
         const string watchPage = """

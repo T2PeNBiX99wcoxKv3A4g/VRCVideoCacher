@@ -63,7 +63,7 @@ public partial class VideoDownloader
                 _currentDownload = queueItem;
             }
 
-            OnDownloadStarted?.Invoke(queueItem);
+            Raise(OnDownloadStarted, queueItem, nameof(OnDownloadStarted));
 
             // Real progress is reported into this activity by the download pipelines.
             using var activity = StatusService.Begin(StatusCategory.Downloading,
@@ -92,8 +92,8 @@ public partial class VideoDownloader
                     foreach (var tcs in tcsList)
                         tcs.TrySetResult(success);
 
-            OnDownloadCompleted?.Invoke(queueItem, success);
-            OnQueueChanged?.Invoke();
+            Raise(OnDownloadCompleted, queueItem, success, nameof(OnDownloadCompleted));
+            Raise(OnQueueChanged, nameof(OnQueueChanged));
             _currentDownload = null;
         }
     }
@@ -118,7 +118,7 @@ public partial class VideoDownloader
                     {
                         _downloadQueue.Remove(existingNode);
                         _downloadQueue.AddFirst(videoInfo);
-                        OnQueueChanged?.Invoke();
+                        Raise(OnQueueChanged, nameof(OnQueueChanged));
                     }
 
                     return;
@@ -132,8 +132,44 @@ public partial class VideoDownloader
             else
                 _downloadQueue.AddLast(videoInfo);
 
-            OnQueueChanged?.Invoke();
+            Raise(OnQueueChanged, nameof(OnQueueChanged));
             _queueSignal.Release();
+        }
+    }
+
+    private void Raise(Action? handler, string name)
+    {
+        try
+        {
+            handler?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Download queue handler {Handler} failed", name);
+        }
+    }
+
+    private void Raise<T>(Action<T>? handler, T value, string name)
+    {
+        try
+        {
+            handler?.Invoke(value);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Download queue handler {Handler} failed", name);
+        }
+    }
+
+    private void Raise<T1, T2>(Action<T1, T2>? handler, T1 value1, T2 value2, string name)
+    {
+        try
+        {
+            handler?.Invoke(value1, value2);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Download queue handler {Handler} failed", name);
         }
     }
 
@@ -200,7 +236,7 @@ public partial class VideoDownloader
         lock (_queueLock)
         {
             _downloadQueue.Clear();
-            OnQueueChanged?.Invoke();
+            Raise(OnQueueChanged, nameof(OnQueueChanged));
         }
     }
 
@@ -250,6 +286,8 @@ public partial class VideoDownloader
             return false;
         }
 
+        Log.Information("Downloading YouTube Video: {VideoId} ({Format})", safeVideoId,
+            videoInfo.DownloadFormat);
         using var tempDir = new TempDir();
         var extension = videoInfo.DownloadFormat.ToString().ToLowerInvariant();
         var tempDownloadPath = Path.Join(tempDir.FullName, $"_tempVideo.{extension}");
@@ -291,8 +329,10 @@ public partial class VideoDownloader
         var filePath = Path.Join(CacheManager.Instance.CachePath, fileName);
         if (File.Exists(filePath))
         {
-            Log.Error("File already exists, canceling...");
-            return false;
+            Log.Information("YouTube Video {VideoId} was already cached while downloading; keeping the existing file",
+                safeVideoId);
+            TryDeleteTempFile(tempDownloadPath);
+            return true;
         }
 
         if (!File.Exists(tempDownloadPath))
@@ -352,6 +392,8 @@ public partial class VideoDownloader
             return false;
         }
 
+        Log.Information("Downloading YouTube Video directly: {VideoId} ({Sources} source(s))", videoId,
+            sources.Count);
         var downloader = new DirectMediaDownloader(HttpUtil.DownloadClient, ToolManager.Instance.FfmpegPath);
         var result = await downloader.DownloadAsync(sources, outputPath,
             DownloadOptions.FromConfig(format, useYouTubeLimits: true), new InlineProgress(activity));
@@ -365,6 +407,7 @@ public partial class VideoDownloader
     private async Task<bool> DownloadYouTubeSabrAsync(string url, string outputPath, bool isMkv,
         int maxHeight, StatusActivity activity, string videoId)
     {
+        Log.Information("Downloading YouTube Video over SABR: {VideoId}", videoId);
         var height = isMkv ? maxHeight : Math.Clamp(maxHeight, 360, 1080);
         var source = await SabrExtractor.ExtractAsync(url, height, Log);
         if (source.IsLive)
