@@ -17,7 +17,7 @@ public partial class VvcConfigService
     {
         await Try.Run(async () =>
         {
-            var req = await HttpUtil.HttpClient.GetAsync("https://vvc.ellyvr.dev/api/v1/config");
+            using var req = await HttpUtil.HttpClient.GetAsync("https://vvc.ellyvr.dev/api/v1/config");
             if (req.IsSuccessStatusCode)
             {
                 var deserialized = JsonConvert.DeserializeObject<VvcConfig>(await req.Content.ReadAsStringAsync());

@@ -44,26 +44,26 @@ public partial class WinGet
         }
 
         Log.Information("Checking for missing codec packages...");
-        if (!IsOurPackagesInstalled())
+        if (!await IsOurPackagesInstalled())
         {
             Log.Information("Installing missing codec packages...");
             await InstallAllPackages();
         }
     }
 
-    private bool IsOurPackagesInstalled()
+    private async Task<bool> IsOurPackagesInstalled()
     {
         foreach (var package in WingetPackages.Values)
-            if (!IsPackageInstalled(package))
+            if (!await IsPackageInstalled(package))
                 return false;
 
         Log.Information("Codec packages are already installed.");
         return true;
     }
 
-    private bool IsPackageInstalled(string packageId)
+    private async Task<bool> IsPackageInstalled(string packageId)
     {
-        return Try.Run(() =>
+        return await Try.Run(async () =>
         {
             using var process = new Process();
             process.StartInfo = new()
@@ -80,12 +80,28 @@ public partial class WinGet
             process.Start();
             using var processTracker = ChildProcessTracker.Instance.Tracking(process);
             if (processTracker.TrackResult == ChildProcessTracker.TrackResult.Terminating) return false;
-            process.WaitForExit(10_000);
+            // Drain both pipes while waiting so a chatty child cannot fill its buffer and block, and
+            // keep the wait async instead of parking a thread.
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try
+            {
+                await process.WaitForExitAsync(cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                Try.Run(() => process.Kill(true));
+                throw;
+            }
+
+            await stdout;
+            await stderr;
             return process.ExitCode == 0;
         }).GetOrElse(ex =>
         {
             Log.Warning(ex, "Failed on IsPackageInstalled");
-            return false;
+            return Task.FromResult(false);
         });
     }
 
@@ -114,10 +130,11 @@ public partial class WinGet
             process.Start();
             using var processTracker = ChildProcessTracker.Instance.Tracking(process);
             if (processTracker.TrackResult == ChildProcessTracker.TrackResult.Terminating) return;
+            var errorTask = process.StandardError.ReadToEndAsync();
             while (await process.StandardOutput.ReadLineAsync() is { } line)
-                if (!string.IsNullOrEmpty(line.Trim()))
+                if (!string.IsNullOrWhiteSpace(line))
                     Log.Debug("{Winget}: {Line}", "winget", line);
-            var error = await process.StandardError.ReadToEndAsync();
+            var error = await errorTask;
             await process.WaitForExitAsync();
             if (process.ExitCode != 0 && !string.IsNullOrEmpty(error))
                 throw new($"Installation failed with exit code {process.ExitCode}. Error: {error}");

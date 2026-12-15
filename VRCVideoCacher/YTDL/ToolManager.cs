@@ -136,10 +136,19 @@ public partial class ToolManager
     private static async Task<HttpResponseMessage> SendGitHubApiRequestAsync(string url)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        if (!string.IsNullOrWhiteSpace(ConfigManager.Instance.Config.GitHubToken))
-            request.Headers.Authorization = new("Bearer", ConfigManager.Instance.Config.GitHubToken.Trim());
+        var token = ConfigManager.Instance.Config.GitHubToken;
+        if (!string.IsNullOrWhiteSpace(token))
+            request.Headers.Authorization = new("Bearer", token.Trim());
         return await HttpUtil.HttpClient.SendAsync(request);
     }
+
+    /// <summary>
+    /// True when the recorded version matches a known latest release, so the installed binary must be
+    /// started to catch a missing/broken install. When the versions differ (or no latest is known) a
+    /// download decision is already made and spawning the binary would be wasted work.
+    /// </summary>
+    internal static bool ShouldVerifyInstalledBinary(string? recordedVersion, string? latestVersion) =>
+        !string.IsNullOrEmpty(latestVersion) && recordedVersion == latestVersion;
 
     [PublicAPI]
     public async Task TryDownloadDeno()
@@ -162,13 +171,14 @@ public partial class ToolManager
             return;
         }
 
+        var latestVersion = json.tag_name;
         var currentDenoVersion = Versions.Instance.CurrentVersion.Deno;
         if (!File.Exists(DenoPath))
             currentDenoVersion = "Not Installed";
-        else if (!await CheckIfProcessStarts(DenoPath))
+        else if (ShouldVerifyInstalledBinary(currentDenoVersion, latestVersion) &&
+                 !await CheckIfProcessStarts(DenoPath))
             currentDenoVersion = "Not Working";
 
-        var latestVersion = json.tag_name;
         Log.Information("Deno Current: {Installed} Latest: {Latest}", currentDenoVersion, latestVersion);
         if (string.IsNullOrEmpty(latestVersion))
         {
@@ -207,15 +217,15 @@ public partial class ToolManager
         }
 
         // deno-x86_64-pc-windows-msvc.zip -> deno-x86_64-pc-windows-msvc
-        var assets = json.assets.Where(asset => asset.name == assetName).ToList();
-        if (assets.Count < 1)
+        var asset = json.assets.FirstOrDefault(asset => asset.name == assetName);
+        if (asset is null)
         {
             Log.Error("Unable to find Deno asset {AssetName} for this platform.", assetName);
             return;
         }
 
         Log.Information("Downloading Deno...");
-        var url = assets.First().browser_download_url;
+        var url = asset.browser_download_url;
 
         using var activity = StatusService.Begin(StatusCategory.Provisioning,
             string.Format(Localizer.Get("StatusDownloading"), "Deno"), key: ToolVerifier.DenoKey);
@@ -367,7 +377,8 @@ public partial class ToolManager
             var currentVersion = Versions.Instance.CurrentVersion.Node;
             if (!File.Exists(NodePath))
                 currentVersion = "Not Installed";
-            else if (!await CheckIfProcessStarts(NodePath))
+            else if (ShouldVerifyInstalledBinary(currentVersion, latestVersion) &&
+                     !await CheckIfProcessStarts(NodePath))
                 currentVersion = "Not Working";
 
             Log.Information("Node.js Current: {Installed} Latest: {Latest}", currentVersion, latestVersion);
@@ -540,13 +551,14 @@ public partial class ToolManager
             return;
         }
 
+        var latestVersion = OperatingSystem.IsWindows() ? json.tag_name : json.name;
         var currentffmpegVersion = Versions.Instance.CurrentVersion.Ffmpeg;
         if (!File.Exists(FfmpegPath))
             currentffmpegVersion = "Not Installed";
-        else if (!await CheckIfProcessStarts(FfmpegPath, "-version"))
+        else if (ShouldVerifyInstalledBinary(currentffmpegVersion, latestVersion) &&
+                 !await CheckIfProcessStarts(FfmpegPath, "-version"))
             currentffmpegVersion = "Not Working";
 
-        var latestVersion = OperatingSystem.IsWindows() ? json.tag_name : json.name;
         Log.Information("FFmpeg Current: {Installed} Latest: {Latest}", currentffmpegVersion, latestVersion);
         if (string.IsNullOrEmpty(latestVersion))
         {

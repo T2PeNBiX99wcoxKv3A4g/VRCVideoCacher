@@ -61,10 +61,11 @@ public partial class BulkPreCache
     private async Task DownloadVideos(List<DownloadInfo> files)
     {
         var fileCount = files.Count;
+        var cacheRoot = Path.GetFullPath(CacheManager.Instance.CachePath);
         for (var index = 0; index < files.Count; index++)
         {
             var file = files[index];
-            if (string.IsNullOrEmpty(file.FileName) || !IsSafeFileName(file.FileName))
+            if (string.IsNullOrEmpty(file.FileName) || !IsSafeFileName(file.FileName, cacheRoot))
             {
                 // SECURITY: the list is remote JSON — never let a name escape the cache folder.
                 if (!string.IsNullOrEmpty(file.FileName))
@@ -74,11 +75,10 @@ public partial class BulkPreCache
 
             try
             {
-                if (File.Exists(file.FilePath))
+                var fileInfo = new FileInfo(file.FilePath);
+                if (fileInfo.Exists)
                 {
-                    var fileInfo = new FileInfo(file.FilePath);
-                    var lastWriteTime = File.GetLastWriteTimeUtc(file.FilePath);
-                    if (file.LastModified > 0 && file.LastModifiedDate != lastWriteTime ||
+                    if (file.LastModified > 0 && file.LastModifiedDate != fileInfo.LastWriteTimeUtc ||
                         file.Size > 0 && file.Size != fileInfo.Length)
                     {
                         var percentage = Math.Round((double)index / fileCount * 100, 2);
@@ -144,13 +144,12 @@ public partial class BulkPreCache
     /// <summary>
     /// True when <paramref name="fileName"/> is a bare file name that resolves inside the cache folder.
     /// </summary>
-    private static bool IsSafeFileName(string fileName)
+    internal static bool IsSafeFileName(string fileName, string cacheRoot)
     {
         if (Path.GetFileName(fileName) != fileName)
             return false;
 
-        var root = Path.GetFullPath(CacheManager.Instance.CachePath);
-        var relative = Path.GetRelativePath(root, Path.GetFullPath(Path.Join(root, fileName)));
+        var relative = Path.GetRelativePath(cacheRoot, Path.GetFullPath(Path.Join(cacheRoot, fileName)));
         return !Path.IsPathRooted(relative)
                && relative != "."
                && relative != ".."

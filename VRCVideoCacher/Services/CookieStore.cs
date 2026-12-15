@@ -432,28 +432,45 @@ public sealed class CookieStore : IAsyncDisposable
 
     private static byte[] EncryptStore(string netscape)
     {
-        var payload = Encoding.UTF8.GetBytes(netscape);
-        byte mode;
-        byte[] body;
-        if (OperatingSystem.IsWindows())
+        var headerLength = Magic.Length + 2;
+        if (!OperatingSystem.IsWindows())
         {
-            mode = DpapiMode;
-            body = ProtectDpapi(payload);
-        }
-        else
-        {
-            mode = PlainMode;
-            body = payload;
+            // UTF-8 encode straight into the output buffer; the plaintext never needs a second copy.
+            var plainFile = new byte[headerLength + Encoding.UTF8.GetByteCount(netscape)];
+            WriteHeader(plainFile, PlainMode);
+            Encoding.UTF8.GetBytes(netscape.AsSpan(), plainFile.AsSpan(headerLength));
+            return plainFile;
         }
 
-        var file = new byte[Magic.Length + 2 + body.Length];
+        var payload = Encoding.UTF8.GetBytes(netscape);
+        byte[] body;
+        try
+        {
+            body = ProtectDpapi(payload);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(payload);
+        }
+
+        try
+        {
+            var file = new byte[headerLength + body.Length];
+            WriteHeader(file, DpapiMode);
+            body.CopyTo(file, headerLength);
+            return file;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(body);
+        }
+    }
+
+    private static void WriteHeader(byte[] file, byte mode)
+    {
         Magic.CopyTo(file, 0);
         file[Magic.Length] = Version;
         file[Magic.Length + 1] = mode;
-        body.CopyTo(file, Magic.Length + 2);
-        CryptographicOperations.ZeroMemory(payload);
-        CryptographicOperations.ZeroMemory(body);
-        return file;
     }
 
     private async Task<ImmutableArray<CookieEntry>?> ReadStoreAsync(string path, CancellationToken ct)
@@ -464,37 +481,42 @@ public sealed class CookieStore : IAsyncDisposable
         try
         {
             var file = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
-            if (file.Length < Magic.Length + 2 ||
-                !file.AsSpan(0, Magic.Length).SequenceEqual(Magic) ||
-                file[Magic.Length] != Version)
-            {
-                Log.Warning("Cookie store {Path} is corrupt or has an unknown format", path);
-                return null;
-            }
-
-            var mode = file[Magic.Length + 1];
-            var body = file.AsSpan(Magic.Length + 2);
-            byte[] payload;
-            switch (mode)
-            {
-                case DpapiMode when OperatingSystem.IsWindows():
-                    payload = UnprotectDpapi([.. body]);
-                    break;
-                case PlainMode:
-                    payload = [.. body];
-                    break;
-                default:
-                    Log.Warning("Cookie store {Path} uses unsupported encryption mode {Mode}", path, mode);
-                    return null;
-            }
-
             try
             {
-                return ParseNetscape(Encoding.UTF8.GetString(payload), []);
+                var headerLength = Magic.Length + 2;
+                if (file.Length < headerLength ||
+                    !file.AsSpan(0, Magic.Length).SequenceEqual(Magic) ||
+                    file[Magic.Length] != Version)
+                {
+                    Log.Warning("Cookie store {Path} is corrupt or has an unknown format", path);
+                    return null;
+                }
+
+                var mode = file[Magic.Length + 1];
+                switch (mode)
+                {
+                    case DpapiMode when OperatingSystem.IsWindows():
+                    {
+                        var payload = UnprotectDpapi(file, headerLength);
+                        try
+                        {
+                            return ParseNetscape(Encoding.UTF8.GetString(payload), []);
+                        }
+                        finally
+                        {
+                            CryptographicOperations.ZeroMemory(payload);
+                        }
+                    }
+                    case PlainMode:
+                        return ParseNetscape(Encoding.UTF8.GetString(file, headerLength, file.Length - headerLength), []);
+                    default:
+                        Log.Warning("Cookie store {Path} uses unsupported encryption mode {Mode}", path, mode);
+                        return null;
+                }
             }
             finally
             {
-                CryptographicOperations.ZeroMemory(payload);
+                CryptographicOperations.ZeroMemory(file);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -785,7 +807,7 @@ public sealed class CookieStore : IAsyncDisposable
 
     private static string FormatNetscape(ImmutableArray<CookieEntry> cookies)
     {
-        var builder = new StringBuilder(NetscapeHeader);
+        var builder = new StringBuilder(NetscapeHeader, NetscapeHeader.Length + cookies.Length * 96);
         foreach (var cookie in cookies)
         {
             if (cookie.HttpOnly)
@@ -866,22 +888,22 @@ public sealed class CookieStore : IAsyncDisposable
 
     [SupportedOSPlatform("windows")]
     private static byte[] ProtectDpapi(byte[] payload) =>
-        TransformDpapi(payload, protect: true);
+        TransformDpapi(payload, 0, payload.Length, protect: true);
 
     [SupportedOSPlatform("windows")]
-    private static byte[] UnprotectDpapi(byte[] payload) =>
-        TransformDpapi(payload, protect: false);
+    private static byte[] UnprotectDpapi(byte[] payload, int offset) =>
+        TransformDpapi(payload, offset, payload.Length - offset, protect: false);
 
     [SupportedOSPlatform("windows")]
-    private static byte[] TransformDpapi(byte[] payload, bool protect)
+    private static byte[] TransformDpapi(byte[] payload, int offset, int length, bool protect)
     {
-        var inputPtr = Marshal.AllocHGlobal(payload.Length);
+        var inputPtr = Marshal.AllocHGlobal(length);
         var entropyPtr = Marshal.AllocHGlobal(DpapiEntropy.Length);
         try
         {
-            Marshal.Copy(payload, 0, inputPtr, payload.Length);
+            Marshal.Copy(payload, offset, inputPtr, length);
             Marshal.Copy(DpapiEntropy, 0, entropyPtr, DpapiEntropy.Length);
-            var input = new DataBlob { cbData = payload.Length, pbData = inputPtr };
+            var input = new DataBlob { cbData = length, pbData = inputPtr };
             var entropy = new DataBlob { cbData = DpapiEntropy.Length, pbData = entropyPtr };
 
             var success = protect

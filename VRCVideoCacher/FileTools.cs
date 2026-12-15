@@ -127,7 +127,7 @@ public partial class FileTools
         List<string> libraryPaths = [];
         var result = Try.Run(() =>
         {
-            var stream = File.OpenRead(vdfPath);
+            using var stream = File.OpenRead(vdfPath);
             KVObject data = KVSerializer.Create(KVSerializationFormat.KeyValues1Text).Deserialize(stream);
             foreach (var (_, folder) in data)
                 if (folder["apps"].ContainsKey(appid))
@@ -177,13 +177,14 @@ public partial class FileTools
         var systemPath = Environment.GetEnvironmentVariable("PATH");
         if (systemPath == null) return null;
 
-        var systemPaths = systemPath.Split(Path.PathSeparator);
+        foreach (var directory in systemPath.Split(Path.PathSeparator))
+        {
+            var path = Path.Join(directory, filename);
+            if (Path.Exists(path))
+                return path;
+        }
 
-        var paths = systemPaths
-            .Select(path => Path.Join(path, filename))
-            .Where(Path.Exists)
-            .ToImmutableList();
-        return paths.Count > 0 ? paths.First() : null;
+        return null;
     }
 
     [PublicAPI]
@@ -234,10 +235,15 @@ public partial class FileTools
         var markerPath = MarkerPath(backupPath);
         if (File.Exists(ytdlPath))
         {
-            var hash = Program.ComputeBinaryContentHash(File.ReadAllBytes(ytdlPath));
-            var isStub = hash == Program.GetYtdlpHash(useLinuxStub) ||
-                         hash == ReadMarkerHash(markerPath) ||
-                         IsOurStub(ytdlPath);
+            // Metadata identifies our stub on Windows without reading the whole game binary. Only fall
+            // back to hashing (streamed, no full byte[]) when metadata is unavailable or unrecognised.
+            var isStub = IsOurStub(ytdlPath);
+            if (!isStub)
+            {
+                var hash = Program.ComputeFileContentHash(ytdlPath);
+                isStub = hash == Program.GetYtdlpHash(useLinuxStub) ||
+                         hash == ReadMarkerHash(markerPath);
+            }
             if (isStub)
             {
                 if (!File.Exists(backupPath))

@@ -33,6 +33,9 @@ internal sealed class Program
         typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
         ?? "unknown";
 
+    private static readonly Lazy<string> WindowsStubHash = new(() => ComputeStubHash(false));
+    private static readonly Lazy<string> LinuxStubHash = new(() => ComputeStubHash(true));
+
     public static ILogger Logger = Log.ForContext("SourceContext", "Core");
     public static readonly string CurrentProcessPath = Path.GetDirectoryName(Environment.ProcessPath) ?? string.Empty;
 
@@ -194,12 +197,6 @@ internal sealed class Program
         // Surface a fixed-port (9696) conflict up front — with the offending process — before WebServer
         // throws an opaque bind error. Reassignable ports (bgutil) handle themselves when they start.
         PortAudit.CheckWebServerPort();
-        // SABRRELEASE: the version carries a "-sabr" suffix, which SemVer ranks BELOW the plain release —
-        // so the updater would consider mainline "newer" and overwrite the test build. Never self-update
-        // a feature-branch build.
-#if !STEAMRELEASE && !SABRRELEASE
-        await Updater.Instance.CheckForUpdates();
-#endif
         Updater.Instance.Cleanup();
         if (LaunchArgs.Reset)
         {
@@ -218,23 +215,32 @@ internal sealed class Program
         Console.CancelKeyPress += (_, _) => Environment.Exit(0);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => OnAppQuit();
 
-        await VvcConfigService.Instance.GetConfig();
-        if (ConfigManager.Instance.Config.YtdlpAutoUpdate && !LaunchArgs.UseGlobalPath)
-        {
-            var selectedRuntime = JsRuntimeLocator.ConfiguredKind(ConfigManager.Instance.Config.JsRuntime);
-            if (ConfigManager.Instance.Config.SabrRestreamEnabled && selectedRuntime != JsRuntimeKind.Deno)
-                await ToolManager.Instance.TryDownloadDeno();
-            ToolManager.Instance.StartToolUpdaterThread();
-            _ = ToolManager.Instance.TryDownloadFfmpeg();
-            if (selectedRuntime == JsRuntimeKind.Deno)
-                await ToolManager.Instance.TryDownloadSelectedJsRuntime();
-            else
-                _ = ToolManager.Instance.TryDownloadSelectedJsRuntime();
-        }
+        // Local config is tiny; load it before starting any background work that may depend on it.
+        var config = ConfigManager.Instance.Config;
 
-        // Readiness checks may have arrived already; only now may they start the provider.
-        BgUtilPotProvider.EnableStartup();
-        if (ConfigManager.Instance.Config.SabrRestreamEnabled)
+        // Remote config and update checks must never delay the web server or UI readiness. Update
+        // failures are logged instead of aborting the backend.
+        _ = VvcConfigService.Instance.GetConfig();
+        // SABRRELEASE: the version carries a "-sabr" suffix, which SemVer ranks BELOW the plain release —
+        // so the updater would consider mainline "newer" and overwrite the test build. Never self-update
+        // a feature-branch build.
+#if !STEAMRELEASE && !SABRRELEASE
+        _ = Try.Run(Updater.Instance.CheckForUpdates).OnFailure(ex =>
+        {
+            Logger.Warning(ex, "Update check failed: {Message}", ex.Message);
+            return Unit.TaskValue;
+        });
+#endif
+        if (config.YtdlpAutoUpdate && !LaunchArgs.UseGlobalPath)
+            _ = Try.Run(() => ProvisionToolsAsync(config)).OnFailure(ex =>
+            {
+                Logger.Warning(ex, "Tool provisioning failed: {Message}", ex.Message);
+                return Unit.TaskValue;
+            });
+        else
+            BgUtilPotProvider.EnableStartup();
+
+        if (config.SabrRestreamEnabled)
             // SABR hands AVPro Opus-in-MP4, which an out-of-date Windows decodes as silent audio and
             // VRChat then shows as a video that never plays. Nothing in any log says so — hence the
             // explicit check. Runs off the startup path; it costs a decode of a ~1s clip.
@@ -242,12 +248,17 @@ internal sealed class Program
                 _ = OpusMp4Check.EnsureAsync();
 
         if (OperatingSystem.IsWindows())
-            AutoStartShortcut.Instance.TryUpdateShortcutPath();
+            _ = Task.Run(() =>
+            {
+                if (!OperatingSystem.IsWindows()) return;
+                Try.Run(AutoStartShortcut.Instance.TryUpdateShortcutPath)
+                    .OnFailure(ex => Logger.Warning(ex, "Failed to update autostart shortcut: {Message}", ex.Message));
+            });
         WebServer.Instance.StartOrRestart();
         FileTools.Instance.BackupAllYtdl();
-        await BulkPreCache.Instance.DownloadFileList();
+        _ = BulkPreCache.Instance.DownloadFileList();
 
-        if (ConfigManager.Instance.Config.YtdlpUseCookies && !IsCookiesEnabledAndValid())
+        if (config.YtdlpUseCookies && !IsCookiesEnabledAndValid())
             Logger.Warning(
                 "No cookies found, please use the browser extension to send cookies or disable \"YtdlpUseCookies\" in config.");
 
@@ -258,6 +269,47 @@ internal sealed class Program
             _ = WinGet.Instance.TryInstallPackages();
 
         await Task.Delay(-1);
+    }
+
+    /// <summary>
+    /// Downloads/updates tools in the original order in the background, then enables the SABR POT
+    /// provider once Deno is ready so tool network latency never blocks the local web server.
+    /// </summary>
+    private static async Task ProvisionToolsAsync(ConfigModel config)
+    {
+        try
+        {
+            var selectedRuntime = JsRuntimeLocator.ConfiguredKind(config.JsRuntime);
+            if (config.SabrRestreamEnabled && selectedRuntime != JsRuntimeKind.Deno)
+                await Try.Run(ToolManager.Instance.TryDownloadDeno).OnFailure(ex =>
+                {
+                    Logger.Warning(ex, "Deno update check failed: {Message}", ex.Message);
+                    return Unit.TaskValue;
+                });
+            ToolManager.Instance.StartToolUpdaterThread();
+            _ = Try.Run(ToolManager.Instance.TryDownloadFfmpeg).OnFailure(ex =>
+            {
+                Logger.Warning(ex, "FFmpeg update check failed: {Message}", ex.Message);
+                return Unit.TaskValue;
+            });
+            if (selectedRuntime == JsRuntimeKind.Deno)
+                await Try.Run(ToolManager.Instance.TryDownloadSelectedJsRuntime).OnFailure(ex =>
+                {
+                    Logger.Warning(ex, "JavaScript runtime update check failed: {Message}", ex.Message);
+                    return Unit.TaskValue;
+                });
+            else
+                _ = Try.Run(ToolManager.Instance.TryDownloadSelectedJsRuntime).OnFailure(ex =>
+                {
+                    Logger.Warning(ex, "JavaScript runtime update check failed: {Message}", ex.Message);
+                    return Unit.TaskValue;
+                });
+        }
+        finally
+        {
+            // Readiness checks may have arrived already; only now may they start the provider.
+            BgUtilPotProvider.EnableStartup();
+        }
     }
 
     private static AppBuilder BuildAvaloniaApp()
@@ -329,16 +381,22 @@ internal sealed class Program
         return stream ?? throw new($"{resourceName} not found in resources.");
     }
 
-    public static string GetYtdlpHash(bool useLinuxStub)
+    public static string GetYtdlpHash(bool useLinuxStub) =>
+        (useLinuxStub ? LinuxStubHash : WindowsStubHash).Value;
+
+    private static string ComputeStubHash(bool useLinuxStub)
     {
-        var stream = GetYtDlpStub(useLinuxStub);
-        using var ms = new MemoryStream();
-        stream.CopyTo(ms);
-        stream.TryDispose();
-        return ComputeBinaryContentHash(ms.ToArray());
+        using var stream = GetYtDlpStub(useLinuxStub);
+        return Convert.ToBase64String(SHA256.HashData(stream));
     }
 
     public static string ComputeBinaryContentHash(byte[] base64) => Convert.ToBase64String(SHA256.HashData(base64));
+
+    internal static string ComputeFileContentHash(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return Convert.ToBase64String(SHA256.HashData(stream));
+    }
 
     private static string GetSystemCacheFolder()
     {

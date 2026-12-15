@@ -66,7 +66,7 @@ public partial class ConfigManager
 
         if (infoLog)
             Log.Information("Config changed, saving...");
-        File.WriteAllText(_configFilePath, JsonConvert.SerializeObject(Config, Formatting.Indented));
+        File.WriteAllText(_configFilePath, newConfig);
         if (infoLog)
             Log.Information("Config saved.");
         OnConfigChanged?.Invoke();
