@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text;
 using VRCVideoCacher.YTDL.SiteHandlers;
 using VRCVideoCacher.YTDL.SiteHandlers.Sites;
 
@@ -60,5 +62,71 @@ public class SiteHandlerTests
         const string url = "https://dmn.moe/sr/dQw4w9WgXcQ";
 
         Assert.Equal("https://dmn.moe/yt/dQw4w9WgXcQ", await new YTSHandler().RewriteUrl(url, new Uri(url)));
+    }
+
+    [Fact]
+    public async Task HtmlMetaRefreshToYouTubeIsResolved()
+    {
+        const string url = "https://hypertuyotuyo.github.io/chiisaki-monotachi-data/v/19.html";
+        using var client = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                """<html><head><meta http-equiv="refresh" content="0;url=https://www.youtube.com/watch?v=p2x6rhF2-K4&amp;t=1"></head></html>""",
+                Encoding.UTF8, "text/html")
+        }));
+        var resolver = new ThirdPartyYTResolver(client);
+
+        Assert.Equal("https://www.youtube.com/watch?v=p2x6rhF2-K4&t=1",
+            await resolver.RewriteUrl(url, new Uri(url)));
+    }
+
+    [Fact]
+    public async Task HtmlMetaRefreshChainUsesRelativeTargets()
+    {
+        const string url = "https://example.com/redirect/start";
+        using var client = new HttpClient(new StubHandler(req => req.RequestUri!.AbsolutePath switch
+        {
+            "/redirect/start" => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """<meta http-equiv="refresh" content="0; URL='/redirect/next'">""",
+                    Encoding.UTF8, "text/html")
+            },
+            "/redirect/next" => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """<meta content="0;url=https://youtu.be/dQw4w9WgXcQ" http-equiv="REFRESH">""",
+                    Encoding.UTF8, "text/html")
+            },
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound)
+        }));
+        var resolver = new ThirdPartyYTResolver(client);
+
+        Assert.Equal("https://youtu.be/dQw4w9WgXcQ", await resolver.RewriteUrl(url, new Uri(url)));
+    }
+
+    [Fact]
+    public async Task UnsafeMetaRefreshTargetIsIgnored()
+    {
+        const string url = "https://example.com/page";
+        using var client = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                """<meta http-equiv="refresh" content="0;url=javascript:alert(1)">""",
+                Encoding.UTF8, "text/html")
+        }));
+        var resolver = new ThirdPartyYTResolver(client);
+
+        Assert.Equal(url, await resolver.RewriteUrl(url, new Uri(url)));
+    }
+
+    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var response = responder(request);
+            response.RequestMessage = request;
+            return Task.FromResult(response);
+        }
     }
 }
