@@ -16,6 +16,8 @@ public class ApiController : WebApiController
 {
     private static readonly ILogger Log = Program.Logger.ForContext<ApiController>();
 
+    public static bool Enabled = true;
+
     [Route(HttpVerbs.Post, "/youtube-cookies")]
     [PublicAPI]
     public async Task ReceiveYoutubeCookies()
@@ -94,6 +96,13 @@ public class ApiController : WebApiController
     [PublicAPI]
     public async Task GetVideo()
     {
+        if(!Enabled)
+        {
+            Log.Warning("API is disabled, ignoring request.");
+            HttpContext.Response.StatusCode = 403;
+            await HttpContext.SendStringAsync("API is disabled.", "text/plain", Encoding.UTF8);
+            return;
+        }
         // escape double quotes for our own safety
         var requestUrl = Request.QueryString["url"]?.Replace("\"", "%22").Trim();
         var avPro = string.Compare(Request.QueryString["avpro"], "true", StringComparison.OrdinalIgnoreCase) == 0;
