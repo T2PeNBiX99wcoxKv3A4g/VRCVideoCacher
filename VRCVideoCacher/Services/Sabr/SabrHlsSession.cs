@@ -84,9 +84,18 @@ internal sealed class SabrHlsSession : ISabrSession
     private int _fillFailures;
     private int _fillFailureNotified;
 
+    private long _progressBits = BitConverter.DoubleToInt64Bits(0);
+    private readonly Action<double>? _onProgress;
+    private readonly Action? _onFetchChanged;
+
     public string VideoId => _videoId;
+    public bool IsLive => false;
     public TimeSpan IdleFor => DateTime.UtcNow - _lastAccess;
     public long DurationMs => _videoIndex.TotalDurationMs;
+
+    public double? Progress => DurationMs > 0
+        ? Math.Clamp(BitConverter.Int64BitsToDouble(Interlocked.Read(ref _progressBits)), 0, 1)
+        : null;
 
     /// <summary>Whether we are currently fetching this video over SABR (drives the "Streaming" status).</summary>
     public bool IsFetching => _isFetching;
@@ -104,7 +113,7 @@ internal sealed class SabrHlsSession : ISabrSession
 
     private SabrHlsSession(string videoId, string dir, SegmentIndex videoIndex,
         SegmentIndex audioIndex, SabrSource source, Func<CancellationToken, Task<SabrSource>> reload,
-        SabrSegmentMuxer muxer, ILogger log)
+        SabrSegmentMuxer muxer, ILogger log, Action<double>? onProgress, Action? onFetchChanged)
     {
         _videoId = videoId;
         _dir = dir;
@@ -114,12 +123,15 @@ internal sealed class SabrHlsSession : ISabrSession
         _reload = reload;
         _muxer = muxer;
         _log = log;
+        _onProgress = onProgress;
+        _onFetchChanged = onFetchChanged;
     }
 
     public static async Task<SabrHlsSession> StartAsync(string videoId, string videoUrl, int maxHeight,
         string rootDir, string ffmpegPath, ILogger log, SabrSource? preExtracted = null,
         Func<SabrHlsSession, Task>? onFullyFetched = null,
-        Action<SabrHlsSession, Exception>? onFillFailed = null)
+        Action<SabrHlsSession, Exception>? onFillFailed = null,
+        Action<double>? onProgress = null, Action? onFetchChanged = null)
     {
         var dir = Path.Combine(rootDir, videoId);
         if (Directory.Exists(dir))
@@ -141,7 +153,7 @@ internal sealed class SabrHlsSession : ISabrSession
         var (videoIndex, audioIndex) = await ProbeIndexesAsync(source, Extract, log);
 
         var session = new SabrHlsSession(videoId, dir, videoIndex, audioIndex, source, Extract,
-            new(ffmpegPath, log), log)
+            new(ffmpegPath, log), log, onProgress, onFetchChanged)
         {
             OnFullyFetched = onFullyFetched,
             OnFillFailed = onFillFailed
@@ -197,6 +209,11 @@ internal sealed class SabrHlsSession : ISabrSession
 
             _videoFillStart = _videoIndex.IndexAt(fromMs);
             _fillHead = _videoFillStart - 1;
+            var initialProgress = _videoIndex.TotalDurationMs > 0
+                ? Math.Clamp((double)fromMs / _videoIndex.TotalDurationMs, 0, 1)
+                : 0;
+            Interlocked.Exchange(ref _progressBits, BitConverter.DoubleToInt64Bits(initialProgress));
+            NotifyFetchChanged();
 
             _log.Debug("SABR {VideoId}: filling from {Start:0.0}s (video fragment {Fragment})",
                 _videoId, fromMs / 1000.0, _videoFillStart);
@@ -214,7 +231,8 @@ internal sealed class SabrHlsSession : ISabrSession
             {
                 await Try.Run(async () =>
                 {
-                    await client.DownloadAsync(Stream.Null, Stream.Null, fromMs, ct: ct);
+                    await client.DownloadAsync(Stream.Null, Stream.Null, fromMs,
+                        onSegment: segment => ReportProgress(segment, fillGeneration), ct: ct);
                     _log.Debug("SABR {VideoId}: fill complete", _videoId);
 
                     // A fill that ran to the end may have completed the set — but only if it started at
@@ -242,7 +260,10 @@ internal sealed class SabrHlsSession : ISabrSession
                     http.TryDispose();
                     // Only the latest fill clears the flag; a fill cancelled by a newer one leaves it set.
                     if (fillGeneration == _fillGeneration)
+                    {
                         _isFetching = false;
+                        NotifyFetchChanged();
+                    }
                     return Unit.TaskValue;
                 });
             }, ct);
@@ -251,6 +272,28 @@ internal sealed class SabrHlsSession : ISabrSession
             _fillLock.Release();
             return Unit.TaskValue;
         }).GetOrThrow();
+    }
+
+    private void NotifyFetchChanged()
+    {
+        Try.Run(() => _onFetchChanged?.Invoke())
+            .OnFailure(ex => _log.Debug(ex, "SABR {VideoId}: fetch-state callback failed", _videoId));
+    }
+
+    private void ReportProgress(SabrSegment segment, int generation)
+    {
+        if (generation != Volatile.Read(ref _fillGeneration) || !segment.IsVideo || segment.IsInit)
+            return;
+        var duration = _videoIndex.TotalDurationMs;
+        if (duration <= 0)
+            return;
+        var endMs = Math.Clamp(segment.StartMs + segment.DurationMs, 0, duration);
+        var progress = (double)endMs / duration;
+        var bits = BitConverter.DoubleToInt64Bits(progress);
+        if (Interlocked.Exchange(ref _progressBits, bits) == bits)
+            return;
+        Try.Run(() => _onProgress?.Invoke(progress))
+            .OnFailure(ex => _log.Debug(ex, "SABR {VideoId}: progress callback failed", _videoId));
     }
 
     private void NotifyFillFailed(Exception ex)

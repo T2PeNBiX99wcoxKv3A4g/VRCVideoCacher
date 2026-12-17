@@ -51,11 +51,16 @@ internal sealed class SabrLiveSession : ISabrSession
 
     private DateTime _lastAccess = DateTime.UtcNow;
     private Task? _fill;
+    private volatile bool _isFetching = true;
     private bool _videoInitTaken;
     private bool _audioInitTaken;
     private byte[]? _videoInit;
     private byte[]? _audioInit;
 
+    public string VideoId => _videoId;
+    public bool IsLive => true;
+    public bool IsFetching => _isFetching;
+    public double? Progress => null;
     public TimeSpan IdleFor => DateTime.UtcNow - _lastAccess;
     public bool Ended { get; private set; }
 
@@ -128,27 +133,34 @@ internal sealed class SabrLiveSession : ISabrSession
 
     private async Task FillLoopAsync(CancellationToken ct)
     {
-        await Try.Run(async () =>
+        try
         {
-            // No timeout: a live fetch runs for as long as the broadcast does. The VOD session caps its
-            // HttpClient at 15 minutes, which would silently kill a longer stream.
-            using var http = new HttpClient();
-            http.Timeout = Timeout.InfiniteTimeSpan;
-            var client = new SabrClient(http, _source, _log)
+            await Try.Run(async () =>
             {
-                OnFragment = WriteFragmentAsync
-            };
+                // No timeout: a live fetch runs for as long as the broadcast does. The VOD session caps its
+                // HttpClient at 15 minutes, which would silently kill a longer stream.
+                using var http = new HttpClient();
+                http.Timeout = Timeout.InfiniteTimeSpan;
+                var client = new SabrClient(http, _source, _log)
+                {
+                    OnFragment = WriteFragmentAsync
+                };
 
-            await client.DownloadAsync(Stream.Null, Stream.Null, SabrClient.LiveEdgeStartMs, ct: ct);
-            Ended = client.BroadcastEnded;
-            if (Ended)
-                _log.Information("SABR LIVE {VideoId}: broadcast ended", _videoId);
-        }).OnFailure(ex =>
+                await client.DownloadAsync(Stream.Null, Stream.Null, SabrClient.LiveEdgeStartMs, ct: ct);
+                Ended = client.BroadcastEnded;
+                if (Ended)
+                    _log.Information("SABR LIVE {VideoId}: broadcast ended", _videoId);
+            }).OnFailure(ex =>
+            {
+                if (ex is OperationCanceledException) return Unit.TaskValue;
+                _log.Error(ex, "SABR LIVE {VideoId}: fill failed", _videoId);
+                return Unit.TaskValue;
+            });
+        }
+        finally
         {
-            if (ex is OperationCanceledException) return Unit.TaskValue;
-            _log.Error(ex, "SABR LIVE {VideoId}: fill failed", _videoId);
-            return Unit.TaskValue;
-        });
+            _isFetching = false;
+        }
     }
 
     /// <summary>

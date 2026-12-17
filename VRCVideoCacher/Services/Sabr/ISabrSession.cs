@@ -9,6 +9,17 @@ namespace VRCVideoCacher.Services.Sabr;
 /// </summary>
 internal interface ISabrSession : IDisposable
 {
+    string VideoId { get; }
+
+    /// <summary>Whether this session is a live broadcast (no finite progress/cache).</summary>
+    bool IsLive { get; }
+
+    /// <summary>Whether the session is actively fetching media over SABR right now.</summary>
+    bool IsFetching { get; }
+
+    /// <summary>Completion fraction of the current fetch, or null when unknown (e.g. live).</summary>
+    double? Progress { get; }
+
     /// <summary>How long since a request last touched this session — what the idle reaper reads.</summary>
     TimeSpan IdleFor { get; }
 

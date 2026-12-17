@@ -53,6 +53,18 @@ public static class SabrRestreamService
     private static readonly ConcurrentDictionary<string, ISabrSession> Sessions = new();
 
     /// <summary>
+    /// Metadata for an in-progress SABR fetch shown on the Downloads page / dashboard. Progress is a
+    /// 0..1 fraction of the current fetch, or null when unknown (live streams).
+    /// </summary>
+    public sealed record ActiveSabrStream(string VideoId, string VideoUrl, bool IsLive, double? Progress);
+
+    /// <summary>Raised when the set of actively-fetching SABR sessions changes.</summary>
+    public static event Action? OnStreamsChanged;
+
+    private static long _sessionOrderSeq;
+    private static readonly ConcurrentDictionary<string, long> SessionOrder = new();
+
+    /// <summary>
     /// What each live session was started for, so a session that ends WITHOUT having produced the cache
     /// file can fall back to a normal download. See <see cref="EnsureCached"/>.
     /// </summary>
@@ -137,6 +149,7 @@ public static class SabrRestreamService
 
             Sessions[videoId] = session;
             SessionVideos[videoId] = videoInfo;
+            SessionOrder[videoId] = Interlocked.Increment(ref _sessionOrderSeq);
             // Several getvideo requests can land for the same video; only the first should create the
             // status activity (the losers dispose their own so nothing leaks).
             if (!StreamActivities.ContainsKey(videoId))
@@ -146,6 +159,9 @@ public static class SabrRestreamService
                 if (!StreamActivities.TryAdd(videoId, activity))
                     activity.TryDispose();
             }
+            if (session.Progress is { } progress && StreamActivities.TryGetValue(videoId, out var streamActivity))
+                streamActivity.Report(progress);
+            NotifyStreamsChanged();
 
             return PlaybackUrlFor(videoId);
         }
@@ -212,7 +228,9 @@ public static class SabrRestreamService
             cacheConverges ? WriteCacheFileAsync : null,
             cacheConverges
                 ? (session, ex) => EnsureCached(videoInfo, $"SABR fetch failed: {ex.Message}")
-                : null);
+                : null,
+            progress => UpdateStreamProgress(videoId, progress),
+            () => OnSessionFetchChanged(videoId));
     }
 
     /// <summary>
@@ -358,14 +376,14 @@ public static class SabrRestreamService
                     // the "Streaming" indicator should only show while we're actually pulling fragments over
                     // SABR — otherwise it lingers on the status bar for the whole 2-minute reap after playback
                     // stopped. Live streams continuously, so its indicator stays until the (short) reap.
-                    if (session is SabrHlsSession hls)
-                        SyncStreamIndicator(id, hls.IsFetching);
+                    SyncStreamIndicator(id, session);
                     continue;
                 }
 
                 Log.Information("Tearing down SABR session for {VideoId} ({Reason}, idle {Idle:g})",
                     id, ended ? "broadcast ended" : "idle", session.IdleFor);
                 Sessions.TryRemove(id, out _);
+                SessionOrder.TryRemove(id, out _);
                 if (StreamActivities.TryRemove(id, out var activity))
                     activity.TryDispose();
 
@@ -376,25 +394,79 @@ public static class SabrRestreamService
                 if (SessionVideos.TryRemove(id, out var videoInfo) && session is not SabrLiveSession)
                     EnsureCached(videoInfo, "session ended before the whole video was fetched");
 
+                NotifyStreamsChanged();
                 session.TryDispose();
             }
         }
     }
 
+    /// <summary>Snapshots the SABR sessions that are actively fetching, newest first.</summary>
+    public static IReadOnlyList<ActiveSabrStream> GetActiveStreams()
+    {
+        var streams = new List<ActiveSabrStream>();
+        foreach (var (id, session) in Sessions)
+        {
+            if (!session.IsFetching)
+                continue;
+            var videoUrl = SessionVideos.TryGetValue(id, out var info)
+                ? info.VideoUrl
+                : $"https://www.youtube.com/watch?v={id}";
+            streams.Add(new(id, videoUrl, session.IsLive, session.Progress));
+        }
+        streams.Sort((a, b) =>
+        {
+            var aOrder = SessionOrder.TryGetValue(a.VideoId, out var x) ? x : 0;
+            var bOrder = SessionOrder.TryGetValue(b.VideoId, out var y) ? y : 0;
+            return bOrder.CompareTo(aOrder);
+        });
+        return streams;
+    }
+
+    private static void UpdateStreamProgress(string videoId, double progress)
+    {
+        if (StreamActivities.TryGetValue(videoId, out var activity))
+            activity.Report(progress);
+    }
+
+    private static void OnSessionFetchChanged(string videoId)
+    {
+        if (Sessions.TryGetValue(videoId, out var session))
+            SyncStreamIndicator(videoId, session);
+        NotifyStreamsChanged();
+    }
+
+    private static void NotifyStreamsChanged()
+    {
+        try
+        {
+            OnStreamsChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "SABR stream change handler failed");
+        }
+    }
+
     /// <summary>
     /// Shows the "Streaming X" status while a VOD session is fetching over SABR and clears it when the fetch
-    /// stops — recreated if a later seek starts fetching again. Called from the reaper poll.
+    /// stops — recreated if a later seek starts fetching again. Called on fetch state changes and reaper polls.
     /// </summary>
-    private static void SyncStreamIndicator(string videoId, bool fetching)
+    private static void SyncStreamIndicator(string videoId, ISabrSession session)
     {
-        if (fetching)
+        if (session.IsFetching)
         {
-            if (StreamActivities.ContainsKey(videoId))
-                return;
-            var activity = StatusService.Begin(StatusCategory.Streaming,
-                string.Format(Localizer.Get("StatusStreaming"), videoId));
-            if (!StreamActivities.TryAdd(videoId, activity))
-                activity.TryDispose();
+            if (!StreamActivities.TryGetValue(videoId, out var activity))
+            {
+                activity = StatusService.Begin(StatusCategory.Streaming,
+                    string.Format(Localizer.Get("StatusStreaming"), videoId));
+                if (!StreamActivities.TryAdd(videoId, activity))
+                {
+                    activity.TryDispose();
+                    return;
+                }
+            }
+            if (session.Progress is { } progress)
+                activity.Report(progress);
         }
         else if (StreamActivities.TryRemove(videoId, out var activity))
             activity.TryDispose();
@@ -406,9 +478,11 @@ public static class SabrRestreamService
         {
             Sessions.TryRemove(id, out _);
             SessionVideos.TryRemove(id, out _);
+            SessionOrder.TryRemove(id, out _);
             if (StreamActivities.TryRemove(id, out var activity))
                 activity.TryDispose();
             session.TryDispose(); // app is exiting; no point queueing a download
         }
+        NotifyStreamsChanged();
     }
 }

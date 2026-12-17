@@ -123,6 +123,48 @@ public class YouTubeParsingTests
     }
 
     [Fact]
+    public void DetectsSuperResolutionTagFromXtags()
+    {
+        var json = """
+            {
+              "playabilityStatus": { "status": "OK" },
+              "videoDetails": { "videoId": "dQw4w9WgXcQ", "title": "Test", "lengthSeconds": "1" },
+              "streamingData": {
+                "formats": [],
+                "adaptiveFormats": [
+                  {
+                    "itag": 137,
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=137&expire=1",
+                    "mimeType": "video/mp4; codecs=\"avc1.640028\"",
+                    "width": 1920,
+                    "height": 1080,
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "xtags": "CgcKAnNyEgEx"
+                  }
+                ],
+                "serverAbrStreamingUrl": "https://rr1---sn.googlevideo.com/videoplayback?itag=0&expire=1"
+              },
+              "playerConfig": {
+                "mediaCommonConfig": {
+                  "mediaUstreamerRequestConfig": { "videoPlaybackUstreamerConfig": "U" }
+                }
+              }
+            }
+            """;
+        var media = YouTubeMediaParser.Parse(YouTubeTestFixtures.VideoId, JObject.Parse(json),
+            new YouTubeFormatParseOptions { Profile = YouTubeClientProfile.Web, IncludeSabr = true });
+
+        var formats = media.Formats.Where(f => f.Itag == 137).ToList();
+        Assert.Equal(2, formats.Count); // https + sabr
+        Assert.All(formats, f =>
+        {
+            Assert.Equal("137-sr", f.FormatId);
+            Assert.True(f.IsSuperResolution);
+        });
+    }
+
+    [Fact]
     public void ParsesLiveDetailsIntoSabrConfig()
     {
         var media = YouTubeMediaParser.Parse(YouTubeTestFixtures.VideoId,

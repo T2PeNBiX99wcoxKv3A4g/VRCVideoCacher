@@ -99,6 +99,7 @@ public partial class DashboardViewModel : ViewModelBase
         VideoDownloader.OnDownloadStarted += OnDownloadStarted;
         VideoDownloader.OnDownloadCompleted += OnDownloadCompleted;
         VideoDownloader.OnQueueChanged += OnQueueChanged;
+        SabrRestreamService.OnStreamsChanged += OnSabrStreamsChanged;
         ConfigManager.OnConfigChanged += OnConfigChanged;
         Program.OnCookiesUpdated += OnCookiesUpdated;
         VvcConfigService.OnApiConfigChanged += OnApiConfigChanged;
@@ -114,8 +115,7 @@ public partial class DashboardViewModel : ViewModelBase
         OnPropertyChanged(nameof(ServerRunning));
 
         // Refresh directly-assigned localized strings
-        if (VideoDownloader.Instance.GetCurrentDownload() == null)
-            CurrentDownloadText = Localizer.Get("None");
+        UpdateCurrentDownloadText();
 
         // Rows with localized names/detail/hint text need re-deriving for the new language.
         Dispatcher.UIThread.Post(() =>
@@ -170,12 +170,32 @@ public partial class DashboardViewModel : ViewModelBase
 
     private void OnDownloadStarted(VideoInfo video)
     {
-        Dispatcher.UIThread.InvokeAsync(() => { CurrentDownloadText = $"{video.UrlType}: {video.VideoId}"; });
+        Dispatcher.UIThread.InvokeAsync(UpdateCurrentDownloadText);
     }
 
     private void OnDownloadCompleted(VideoInfo video, bool success)
     {
-        Dispatcher.UIThread.InvokeAsync(() => { CurrentDownloadText = Localizer.Get("None"); });
+        Dispatcher.UIThread.InvokeAsync(UpdateCurrentDownloadText);
+    }
+
+    private void OnSabrStreamsChanged()
+    {
+        Dispatcher.UIThread.Post(UpdateCurrentDownloadText);
+    }
+
+    private void UpdateCurrentDownloadText()
+    {
+        var currentDownload = VideoDownloader.Instance.GetCurrentDownload();
+        if (currentDownload != null)
+        {
+            CurrentDownloadText = $"{currentDownload.UrlType}: {currentDownload.VideoId}";
+            return;
+        }
+
+        var streams = SabrRestreamService.GetActiveStreams();
+        CurrentDownloadText = streams.Count > 0
+            ? $"YouTube: {streams[0].VideoId} (SABR)"
+            : Localizer.Get("None");
     }
 
     private void OnQueueChanged()
@@ -201,11 +221,7 @@ public partial class DashboardViewModel : ViewModelBase
         RefreshCacheStats();
         var downloader = VideoDownloader.Instance;
         DownloadQueueCount = downloader.GetQueueCount();
-
-        var currentDownload = downloader.GetCurrentDownload();
-        CurrentDownloadText = currentDownload != null
-            ? $"{currentDownload.UrlType}: {currentDownload.VideoId}"
-            : Localizer.Get("None");
+        UpdateCurrentDownloadText();
 
         _ = ValidateCookiesAsync();
         _ = VerifyTools();

@@ -5,6 +5,7 @@ using Avalonia.Input.Platform;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Jeek.Avalonia.Localization;
 using VRCVideoCacher.Extensions;
 using VRCVideoCacher.Models;
 using VRCVideoCacher.Services;
@@ -57,6 +58,7 @@ public partial class DownloadQueueViewModel : ViewModelBase
         VideoDownloader.OnDownloadStarted += OnDownloadStarted;
         VideoDownloader.OnDownloadCompleted += OnDownloadCompleted;
         VideoDownloader.OnQueueChanged += OnQueueChanged;
+        SabrRestreamService.OnStreamsChanged += OnStreamsChanged;
         StatusService.Changed += OnProgressChanged;
     }
 
@@ -68,26 +70,33 @@ public partial class DownloadQueueViewModel : ViewModelBase
         Dispatcher.UIThread.Post(() =>
         {
             Interlocked.Exchange(ref _progressUpdateScheduled, 0);
-            var progress = VideoDownloader.Instance.GetCurrentDownloadProgress();
-            CurrentProgress = progress ?? 0;
-            CurrentProgressIndeterminate = progress is null;
+            double? progress;
+            if (VideoDownloader.Instance.GetCurrentDownload() != null)
+            {
+                progress = VideoDownloader.Instance.GetCurrentDownloadProgress();
+            }
+            else
+            {
+                var streams = SabrRestreamService.GetActiveStreams();
+                progress = streams.Count > 0 ? streams[0].Progress : null;
+            }
+            ApplyProgress(progress);
+        });
+    }
+
+    private void OnStreamsChanged()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            RefreshActive();
+            if (CurrentDownload is null && QueuedDownloads.Count == 0)
+                CurrentStatus = "Idle";
         });
     }
 
     private void OnDownloadStarted(VideoInfo video)
     {
-        Dispatcher.UIThread.InvokeAsync(() =>
-        {
-            CurrentDownload = new()
-            {
-                VideoUrl = video.VideoUrl,
-                VideoId = video.VideoId,
-                UrlType = video.UrlType.ToString(),
-                Format = video.DownloadFormat.ToString()
-            };
-            CurrentStatus = $"Downloading {video.VideoId}...";
-            RefreshQueue();
-        });
+        Dispatcher.UIThread.InvokeAsync(RefreshQueue);
     }
 
     private void OnDownloadCompleted(VideoInfo video, bool success)
@@ -113,36 +122,57 @@ public partial class DownloadQueueViewModel : ViewModelBase
     {
         QueuedDownloads.Clear();
 
-        var downloader = VideoDownloader.Instance;
-        var queue = downloader.GetQueueSnapshot();
+        var queue = VideoDownloader.Instance.GetQueueSnapshot();
         foreach (var video in queue)
-            QueuedDownloads.Add(new()
-            {
-                VideoUrl = video.VideoUrl,
-                VideoId = video.VideoId,
-                UrlType = video.UrlType.ToString(),
-                Format = video.DownloadFormat.ToString()
-            });
+            QueuedDownloads.Add(CreateItem(video.VideoUrl, video.VideoId, video.UrlType.ToString(),
+                video.DownloadFormat.ToString()));
 
-        var current = downloader.GetCurrentDownload();
+        RefreshActive();
+        if (CurrentDownload == null && QueuedDownloads.Count == 0)
+            CurrentStatus = "Idle";
+    }
+
+    private void RefreshActive()
+    {
+        var current = VideoDownloader.Instance.GetCurrentDownload();
         if (current != null)
         {
-            CurrentDownload = new()
-            {
-                VideoUrl = current.VideoUrl,
-                VideoId = current.VideoId,
-                UrlType = current.UrlType.ToString(),
-                Format = current.DownloadFormat.ToString()
-            };
+            CurrentDownload = CreateItem(current.VideoUrl, current.VideoId, current.UrlType.ToString(),
+                current.DownloadFormat.ToString());
             CurrentStatus = $"Downloading {current.VideoId}...";
+            ApplyProgress(VideoDownloader.Instance.GetCurrentDownloadProgress());
+            return;
         }
-        else
+
+        var streams = SabrRestreamService.GetActiveStreams();
+        if (streams.Count > 0)
         {
-            CurrentDownload = null;
-            if (QueuedDownloads.Count == 0)
-                CurrentStatus = "Idle";
+            var stream = streams[0];
+            CurrentDownload = CreateItem(stream.VideoUrl, stream.VideoId, "YouTube",
+                stream.IsLive ? "SABR Live" : "SABR");
+            CurrentStatus = string.Format(Localizer.Get("StatusStreaming"), stream.VideoId);
+            ApplyProgress(stream.Progress);
+            return;
         }
+
+        CurrentDownload = null;
+        ApplyProgress(null);
     }
+
+    private void ApplyProgress(double? progress)
+    {
+        CurrentProgress = progress ?? 0;
+        CurrentProgressIndeterminate = progress is null;
+    }
+
+    private static DownloadItemViewModel CreateItem(string videoUrl, string videoId, string urlType, string format) =>
+        new()
+        {
+            VideoUrl = videoUrl,
+            VideoId = videoId,
+            UrlType = urlType,
+            Format = format
+        };
 
     [RelayCommand]
     private async Task AddManualDownload()

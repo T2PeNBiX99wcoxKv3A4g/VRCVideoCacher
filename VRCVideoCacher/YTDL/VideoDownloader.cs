@@ -92,9 +92,9 @@ public partial class VideoDownloader
                     foreach (var tcs in tcsList)
                         tcs.TrySetResult(success);
 
+            _currentDownload = null;
             Raise(OnDownloadCompleted, queueItem, success, nameof(OnDownloadCompleted));
             Raise(OnQueueChanged, nameof(OnQueueChanged));
-            _currentDownload = null;
         }
     }
 

@@ -1,3 +1,4 @@
+using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -155,7 +156,7 @@ public static class YouTubeMediaParser
 
         var isDrc = ParseBool(raw["isDrc"]) ?? false;
         var isVb = ParseBool(raw["isVb"]) ?? false;
-        var isSr = ParseBool(raw["isSuperResolution"]) ?? false;
+        var isSr = (ParseBool(raw["isSuperResolution"]) ?? false) || HasXtag(raw, "sr", "1");
         var fps = ParseDouble(raw["fps"]);
         if (fps <= 1)
             fps = null;
@@ -238,6 +239,124 @@ public static class YouTubeMediaParser
         if (!string.IsNullOrEmpty(potToken))
             url = YouTubeUrlHelpers.SetQueryValue(url, "pot", potToken);
         return url;
+    }
+
+    /// <summary>
+    /// Checks an xtags marker carried either in the format URL's <c>xtags</c> query parameter or in the
+    /// base64url protobuf <c>xtags</c> field. YouTube marks AI-upscaled formats with <c>sr=1</c> there,
+    /// not in a top-level format field.
+    /// </summary>
+    private static bool HasXtag(JObject raw, string key, string value)
+    {
+        if (raw["url"]?.Value<string>() is { Length: > 0 } url && GetUrlXtag(url) is { } urlXtag &&
+            MatchesXtag(urlXtag, key, value))
+            return true;
+        return raw["xtags"]?.Value<string>() is { Length: > 0 } xtags && MatchesXtag(xtags, key, value);
+    }
+
+    private static string? GetUrlXtag(string url)
+    {
+        var queryStart = url.IndexOf('?');
+        if (queryStart < 0)
+            return null;
+        foreach (var pair in url[(queryStart + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = pair.IndexOf('=');
+            if (eq > 0 && pair.AsSpan(0, eq).Equals("xtags", StringComparison.OrdinalIgnoreCase))
+                return Uri.UnescapeDataString(pair[(eq + 1)..]);
+        }
+        return null;
+    }
+
+    private static bool MatchesXtag(string encoded, string key, string value)
+    {
+        if ((encoded.Contains('&') || encoded.StartsWith(key + "=", StringComparison.OrdinalIgnoreCase)) &&
+            TryGetInlineXtag(encoded, key, out var inlineValue))
+            return inlineValue == value;
+        return TryGetXtagsProtobuf(encoded, key, out var protoValue) && protoValue == value;
+    }
+
+    private static bool TryGetInlineXtag(string encoded, string key, out string? value)
+    {
+        foreach (var pair in encoded.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = pair.IndexOf('=');
+            if (eq <= 0 || !pair.AsSpan(0, eq).Equals(key, StringComparison.OrdinalIgnoreCase))
+                continue;
+            value = Uri.UnescapeDataString(pair[(eq + 1)..]);
+            return true;
+        }
+        value = null;
+        return false;
+    }
+
+    private static bool TryGetXtagsProtobuf(string encoded, string key, out string? value)
+    {
+        value = null;
+        var base64 = encoded.Replace('-', '+').Replace('_', '/');
+        base64 = (base64.Length % 4) switch
+        {
+            2 => base64 + "==",
+            3 => base64 + "=",
+            _ => base64
+        };
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromBase64String(base64);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> span = bytes;
+        while (!span.IsEmpty)
+        {
+            if (!TryReadVarint(ref span, out var field) || (field & 7) != 2 ||
+                !TryReadVarint(ref span, out var length) || length > (ulong)span.Length)
+                return false;
+            ReadOnlySpan<byte> tag = span[..(int)length];
+            span = span[(int)length..];
+            string? tagKey = null;
+            string? tagValue = null;
+            while (!tag.IsEmpty)
+            {
+                if (!TryReadVarint(ref tag, out var subField) || (subField & 7) != 2 ||
+                    !TryReadVarint(ref tag, out var subLength) || subLength > (ulong)tag.Length)
+                    return false;
+                var data = tag[..(int)subLength];
+                tag = tag[(int)subLength..];
+                if ((subField >> 3) is not (1 or 2))
+                    continue;
+                var text = Encoding.UTF8.GetString(data);
+                if ((subField >> 3) == 1) tagKey = text;
+                else tagValue = text;
+            }
+
+            if (tagKey is not null && tagValue is not null && tagKey.Equals(key, StringComparison.OrdinalIgnoreCase))
+            {
+                value = tagValue;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryReadVarint(ref ReadOnlySpan<byte> span, out ulong value)
+    {
+        value = 0;
+        var shift = 0;
+        while (!span.IsEmpty && shift < 64)
+        {
+            var b = span[0];
+            span = span[1..];
+            value |= (ulong)(b & 0x7F) << shift;
+            if ((b & 0x80) == 0)
+                return true;
+            shift += 7;
+        }
+        return false;
     }
 
     private static string? ResolveManifestUrl(string? url, IReadOnlyDictionary<string, string>? nSolutions)
