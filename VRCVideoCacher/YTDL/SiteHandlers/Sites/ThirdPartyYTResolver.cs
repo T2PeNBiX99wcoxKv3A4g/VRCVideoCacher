@@ -62,15 +62,23 @@ public partial class ThirdPartyYTResolver : Handler<ThirdPartyYTResolver>
                 }
                 else
                 {
-                    if (!res.IsSuccessStatusCode || !IsHtml(res.Content.Headers.ContentType?.MediaType))
+                    if (!res.IsSuccessStatusCode)
                         break;
-                    var html = await ReadHtmlPrefixAsync(res.Content);
-                    if (!TryExtractMetaRefreshTarget(html, out var metaTarget))
-                        break;
-                    next = ResolveTarget(current, metaTarget, "meta refresh");
+
+                    var metaTarget = IsHtml(res.Content.Headers.ContentType?.MediaType)
+                        ? await TryReadMetaRefreshTargetAsync(res.Content)
+                        : null;
+                    next = metaTarget is not null
+                        ? ResolveTarget(current, metaTarget, "meta refresh")
+                        : GetRefreshHeaderTarget(res) is { } headerTarget
+                            ? ResolveTarget(current, headerTarget, "refresh header")
+                            : null;
                     if (next is null)
                         break;
                 }
+
+                if (next == current)
+                    break;
 
                 // Stop as soon as the redirect target has a specific handler
                 if (SiteHandlerRegistry.HasSpecificHandler(new Uri(next)))
@@ -138,6 +146,31 @@ public partial class ThirdPartyYTResolver : Handler<ThirdPartyYTResolver>
         string.Equals(mediaType, "text/html", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(mediaType, "application/xhtml+xml", StringComparison.OrdinalIgnoreCase);
 
+    private static async Task<string?> TryReadMetaRefreshTargetAsync(HttpContent content)
+    {
+        var html = await ReadHtmlPrefixAsync(content);
+        return TryExtractMetaRefreshTarget(html, out var target) ? target : null;
+    }
+
+    private static string? GetRefreshHeaderTarget(HttpResponseMessage response)
+    {
+        if (TryGetRefreshHeader(response.Headers, out var target) ||
+            TryGetRefreshHeader(response.Content.Headers, out target))
+            return target;
+        return null;
+    }
+
+    private static bool TryGetRefreshHeader(System.Net.Http.Headers.HttpHeaders headers, out string target)
+    {
+        target = string.Empty;
+        if (!headers.TryGetValues("Refresh", out var values))
+            return false;
+        foreach (var value in values)
+            if (TryParseRefreshValue(value, out target))
+                return true;
+        return false;
+    }
+
     private static async Task<string> ReadHtmlPrefixAsync(HttpContent content)
     {
         await using var stream = await content.ReadAsStreamAsync();
@@ -163,27 +196,33 @@ public partial class ThirdPartyYTResolver : Handler<ThirdPartyYTResolver>
             var attrs = ParseAttributes(meta.Value);
             if (!attrs.TryGetValue("http-equiv", out var equiv) ||
                 !equiv.Equals("refresh", StringComparison.OrdinalIgnoreCase) ||
-                !attrs.TryGetValue("content", out var content))
+                !attrs.TryGetValue("content", out var content) ||
+                !TryParseRefreshValue(content, out target))
                 continue;
-
-            var urlIndex = content.IndexOf("url", StringComparison.OrdinalIgnoreCase);
-            if (urlIndex < 0)
-                continue;
-            var remainder = content[(urlIndex + 3)..].TrimStart();
-            if (!remainder.StartsWith('='))
-                continue;
-            var url = remainder[1..].Trim();
-            if (url.Length >= 2 &&
-                (url[0] == '"' && url[^1] == '"' || url[0] == '\'' && url[^1] == '\''))
-                url = url[1..^1].Trim();
-            if (url.Length == 0)
-                continue;
-
-            target = WebUtility.HtmlDecode(url);
             return true;
         }
 
         return false;
+    }
+
+    internal static bool TryParseRefreshValue(string content, out string target)
+    {
+        target = string.Empty;
+        var urlIndex = content.IndexOf("url", StringComparison.OrdinalIgnoreCase);
+        if (urlIndex < 0)
+            return false;
+        var remainder = content[(urlIndex + 3)..].TrimStart();
+        if (!remainder.StartsWith('='))
+            return false;
+        var url = remainder[1..].Trim();
+        if (url.Length >= 2 &&
+            (url[0] == '"' && url[^1] == '"' || url[0] == '\'' && url[^1] == '\''))
+            url = url[1..^1].Trim();
+        if (url.Length == 0)
+            return false;
+
+        target = WebUtility.HtmlDecode(url);
+        return true;
     }
 
     private static Dictionary<string, string> ParseAttributes(string tag)

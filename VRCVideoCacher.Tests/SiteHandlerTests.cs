@@ -106,6 +106,25 @@ public class SiteHandlerTests
     }
 
     [Fact]
+    public async Task HttpRefreshHeaderToYouTubeIsResolved()
+    {
+        const string url = "https://example.com/refresh-page";
+        using var client = new HttpClient(new StubHandler(_ =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([])
+            };
+            response.Headers.TryAddWithoutValidation("Refresh", "0;url=https://www.youtube.com/watch?v=p2x6rhF2-K4");
+            return response;
+        }));
+        var resolver = new ThirdPartyYTResolver(client);
+
+        Assert.Equal("https://www.youtube.com/watch?v=p2x6rhF2-K4",
+            await resolver.RewriteUrl(url, new Uri(url)));
+    }
+
+    [Fact]
     public async Task UnsafeMetaRefreshTargetIsIgnored()
     {
         const string url = "https://example.com/page";
